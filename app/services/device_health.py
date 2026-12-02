@@ -1,9 +1,38 @@
+import logging
+from time import monotonic
+
+from sqlalchemy.exc import DBAPIError
+
 from app.device_state import as_utc, offline_cutoff
+from app.errors import ApiError
 from app.extensions import db
 from app.models import Door, utcnow
 from app.services.firmware import version_key
 from app.services.notifications import notification_service
 from app.services.realtime import realtime_service
+
+logger = logging.getLogger(__name__)
+
+
+def commit_sensor_contact(write):
+    """Retry a confirmed Turso rollback while there is time to acknowledge it."""
+    retry_before = monotonic() + 4
+    for attempt in range(2):
+        try:
+            result = write()
+            db.session.commit()
+            return result
+        except (DBAPIError, ValueError) as error:
+            cause = error.orig if isinstance(error, DBAPIError) else error
+            message = str(cause)
+            if "SQLITE_BUSY" not in message or "interactive transaction was rolled back" not in message:
+                raise
+            # Turso has already rolled back and this stream cannot be reused.
+            db.session().invalidate()
+            if attempt or monotonic() >= retry_before:
+                logger.warning("Sensor report deferred after Turso rolled back its transaction")
+                raise ApiError("Sensor report could not be saved. Retry shortly.", 503, "sensor_retry") from error
+            logger.info("Retrying rolled-back sensor transaction")
 
 
 def record_device_contact(

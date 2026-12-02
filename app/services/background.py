@@ -49,8 +49,39 @@ def create_job(kind, payload, *, key, due_at=None, door_id=None, user_id=None):
     return BackgroundJob.query.filter_by(deduplication_key=key).one()
 
 
+def stage_device_update(door, previous_status, status_changed, transitions):
+    if not enabled() or not (
+        status_changed or any(transitions[key] for key in ("recovered", "firmware_changed", "update_completed"))
+    ):
+        return None
+    job_id = uuid4().hex
+    now = utcnow()
+    payload = {
+        "changed_at": isoformat(door.status_changed_at) if status_changed else None,
+        "previous_status": previous_status,
+        "recovered": transitions["recovered"],
+        "device_changed": transitions["firmware_changed"] or transitions["update_completed"],
+    }
+    db.session.add(BackgroundJob(
+        id=job_id, deduplication_key=f"device-update:{job_id}", kind="device_update",
+        door_id=door.id, payload=encrypt_payload(payload), due_at=now, next_dispatch_at=now,
+    ))
+    return job_id, door.id, now
+
+
+def kick_device_update(job):
+    if job is None:
+        return
+    job_id, door_id, created_at = job
+    try:
+        # Maintenance also publishes this committed job if the fast handoff fails.
+        send_job_message(job_id, created_at, created_at, timeout=(0.5, 1.0), door_id=door_id)
+    except requests.RequestException:
+        logger.warning("Sensor update queued for maintenance recovery job_id=%s", job_id)
+
+
 def prepare_reminders(door):
-    """Stage reminder changes in the same transaction as a door report/preference."""
+    """Reconcile reminder jobs with the current door state and preferences."""
     jobs = BackgroundJob.query.filter_by(door_id=door.id, kind="left_open").filter(
         BackgroundJob.completed_at.is_(None)
     ).all()
@@ -84,36 +115,54 @@ def prepare_reminders(door):
             job.cancelled_at = utcnow()
 
 
-def publish_job(job):
-    if not enabled() or job.completed_at is not None or job.cancelled_at is not None:
-        return False
+def send_job_message(job_id, due_at, next_dispatch_at, *, timeout, door_id=None):
     now = utcnow()
     destination = f"{current_app.config['PUBLIC_APP_URL']}/api/internal/jobs"
     headers = {
         "Authorization": f"Bearer {current_app.config['QSTASH_TOKEN']}",
         "Content-Type": "application/json",
-        "Upstash-Not-Before": str(max(math.ceil(as_utc(job.due_at).timestamp()), int(now.timestamp()))),
-        "Upstash-Deduplication-Id": f"{job.id}-{int(as_utc(job.next_dispatch_at).timestamp())}",
+        "Upstash-Deduplication-Id": f"{job_id}-{int(as_utc(next_dispatch_at).timestamp())}",
         "Upstash-Retries": "6",
         "Upstash-Retry-Delay": "min(300000, 10000 * pow(2, retried))",
         "Upstash-Timeout": "30s",
     }
+    if as_utc(due_at) > now:
+        headers["Upstash-Not-Before"] = str(math.ceil(as_utc(due_at).timestamp()))
+    if door_id is not None:
+        headers["Upstash-Flow-Control-Key"] = f"device-update-{door_id}"
+        headers["Upstash-Flow-Control-Value"] = "parallelism=1"
+    response = requests.post(
+        f"{current_app.config['QSTASH_URL']}/v2/publish/{destination}",
+        json={"job_id": job_id}, headers=headers, timeout=timeout,
+    )
+    response.raise_for_status()
+
+
+def publish_job(job):
+    if not enabled() or job.completed_at is not None or job.cancelled_at is not None:
+        return False
+    job_id = job.id
+    due_at = job.due_at
+    next_dispatch_at = job.next_dispatch_at
+    door_id = job.door_id if job.kind == "device_update" else None
+    db.session.commit()
+    now = utcnow()
     try:
-        response = requests.post(
-            f"{current_app.config['QSTASH_URL']}/v2/publish/{destination}",
-            json={"job_id": job.id}, headers=headers, timeout=(3, 8),
-        )
-        response.raise_for_status()
+        send_job_message(job_id, due_at, next_dispatch_at, timeout=(3, 8), door_id=door_id)
     except requests.RequestException as error:
         status = error.response.status_code if error.response is not None else None
-        logger.warning("Background job publication failed job_id=%s reason=%s status=%s", job.id, type(error).__name__, status)
-        job.next_dispatch_at = now + timedelta(minutes=5)
-        db.session.commit()
-        return False
-    # A periodic sweep can recover jobs whose delivery retries were exhausted.
-    job.next_dispatch_at = max(as_utc(job.due_at), now) + timedelta(minutes=30)
+        logger.warning("Background job publication failed job_id=%s reason=%s status=%s", job_id, type(error).__name__, status)
+        next_retry = now + timedelta(minutes=5)
+        published = False
+    else:
+        # A periodic sweep can recover jobs whose delivery retries were exhausted.
+        next_retry = max(as_utc(due_at), now) + timedelta(minutes=30)
+        published = True
+    BackgroundJob.query.filter_by(
+        id=job_id, next_dispatch_at=next_dispatch_at, completed_at=None, cancelled_at=None,
+    ).update({BackgroundJob.next_dispatch_at: next_retry}, synchronize_session=False)
     db.session.commit()
-    return True
+    return published
 
 
 def dispatch_pending(limit=20, door_id=None):
@@ -168,6 +217,9 @@ def process_job(job_id):
         elif job.kind == "notification":
             from app.services.notifications import notification_service
             notification_service.deliver_job(job, payload)
+        elif job.kind == "device_update":
+            from app.services.doors import deliver_device_update
+            deliver_device_update(job.door_id, payload)
         elif job.kind == "cleanup":
             cleanup_expired_records()
         else:

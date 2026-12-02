@@ -13,7 +13,7 @@ EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send"
 
 
 class NotificationService:
-    def send_door_status_changed(self, door, previous_status):
+    def send_door_status_changed(self, door, previous_status, *, queue_key=None):
         if not current_app.config["NOTIFICATIONS_ENABLED"]:
             return
 
@@ -43,6 +43,7 @@ class NotificationService:
                 "previous_status": previous_status or "",
                 "status_changed_at": isoformat(door.status_changed_at),
             },
+            queue_key=queue_key,
         )
 
     def send_sensor_offline(self, door):
@@ -66,17 +67,18 @@ class NotificationService:
             defer=True,
         )
 
-    def _send_to_users(self, user_ids, title, body, data, defer=False):
+    def _send_to_users(self, user_ids, title, body, data, defer=False, queue_key=None):
         from app.services.background import create_job, enabled, process_job, publish_job
         if enabled():
             from uuid import uuid4
             for user_id in set(user_ids):
                 job = create_job(
                     "notification", {"title": title, "body": body, "data": data or {}},
-                    key=f"notification:{uuid4().hex}", user_id=user_id,
+                    key=f"{queue_key}:{user_id}" if queue_key else f"notification:{uuid4().hex}",
+                    user_id=user_id,
                     door_id=int(data["door_id"]) if data and data.get("door_id") else None,
                 )
-                if defer:
+                if defer or queue_key:
                     continue
                 db.session.commit()
                 try:
@@ -115,8 +117,12 @@ class NotificationService:
                     return
 
         delivered = payload.setdefault("delivered", [])
+        devices = PushDevice.query.filter_by(user_id=job.user_id).all()
+        for device in devices:
+            db.session.expunge(device)
+        db.session.commit()
         failed = False
-        for device in PushDevice.query.filter_by(user_id=job.user_id).all():
+        for device in devices:
             delivery_key = f"expo:{device.id}"
             if delivery_key in delivered:
                 continue

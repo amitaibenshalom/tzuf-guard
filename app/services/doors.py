@@ -1,16 +1,30 @@
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import joinedload
 
 from app.errors import ApiError
 from app.extensions import db
 from app.models import Door, DoorEvent, utcnow
 from app.security import hash_door_token
+from app.serializers import door_event_to_dict, door_to_dict, isoformat
+from app.services.background import (
+    dispatch_pending,
+    enabled,
+    kick_device_update,
+    prepare_reminders,
+    stage_device_update,
+)
 from app.services.device_health import (
+    commit_sensor_contact,
     publish_contact_transitions,
     record_device_contact,
 )
 from app.services.notifications import notification_service
-from app.services.background import dispatch_pending, prepare_reminders
-from app.services.realtime import realtime_service
+from app.services.realtime import (
+    DOOR_DEVICE_EVENT,
+    DOOR_HEALTH_EVENT,
+    DOOR_STATUS_EVENT,
+    realtime_service,
+)
 
 
 def create_door_for_user(user, name, token, location=None):
@@ -32,7 +46,28 @@ def create_door_for_user(user, name, token, location=None):
 
 
 def update_door_status(token, status, device_name=None, firmware_version=None):
-    door = Door.query.filter_by(token_hash=hash_door_token(token)).first()
+    token_hash = hash_door_token(token)
+
+    def write():
+        return _record_door_status(token_hash, status, device_name, firmware_version)
+
+    payload, job, door, event, previous_status, transitions = commit_sensor_contact(write)
+    if enabled():
+        kick_device_update(job)
+    else:
+        if event is not None:
+            realtime_service.publish_door_status_changed(door, event)
+            notification_service.send_door_status_changed(door, previous_status)
+        publish_contact_transitions(door, transitions)
+    return payload
+
+
+def _record_door_status(token_hash, status, device_name, firmware_version):
+    door = (
+        Door.query.options(joinedload(Door.memberships))
+        .filter_by(token_hash=token_hash)
+        .first()
+    )
     if door is None:
         raise ApiError("Unknown door token.", 404, "unknown_door_token")
 
@@ -58,13 +93,39 @@ def update_door_status(token, status, device_name=None, firmware_version=None):
             received_at=received_at,
         )
         db.session.add(event)
-    prepare_reminders(door)
+        if not enabled():
+            prepare_reminders(door)
+    job = stage_device_update(door, previous_status, status_changed, transitions)
+    db.session.flush()
+    payload = {
+        "door": door_to_dict(door),
+        "event": door_event_to_dict(event) if event else None,
+        "status_changed": status_changed,
+    }
+    return payload, job, door, event, previous_status, transitions
+
+
+def deliver_device_update(door_id, payload):
+    door = Door.query.options(joinedload(Door.memberships)).filter_by(id=door_id).first()
+    if door is None:
+        return
+
+    publications = []
+    if payload["changed_at"] is not None:
+        if payload["changed_at"] != isoformat(door.status_changed_at):
+            return
+        event = DoorEvent.query.filter_by(door_id=door_id, received_at=door.status_changed_at).first()
+        if event is not None:
+            prepare_reminders(door)
+            notification_service.send_door_status_changed(
+                door, payload["previous_status"], queue_key=f"door-event:{event.id}",
+            )
+            publications.extend(realtime_service.door_update_publications(door, DOOR_STATUS_EVENT, event))
+    if payload["recovered"] and door.offline_since is None:
+        publications.extend(realtime_service.door_update_publications(door, DOOR_HEALTH_EVENT, reason="online"))
+    if payload["device_changed"]:
+        publications.extend(realtime_service.door_update_publications(door, DOOR_DEVICE_EVENT))
+
     db.session.commit()
-
-    if status_changed:
-        realtime_service.publish_door_status_changed(door, event)
-        notification_service.send_door_status_changed(door, previous_status)
-    publish_contact_transitions(door, transitions)
-    dispatch_pending(door_id=door.id)
-
-    return door, event, status_changed
+    realtime_service.publish_updates(publications)
+    dispatch_pending(door_id=door_id)

@@ -96,10 +96,25 @@ class RealtimeService:
         return self._publish_door_update(door, DOOR_DEVICE_EVENT)
 
     def _publish_door_update(self, door, event_name, event=None, reason=None):
-        api_key = current_app.config.get("ABLY_API_KEY", "").strip()
-        if not api_key:
+        if not current_app.config.get("ABLY_API_KEY", "").strip():
             return False
+        try:
+            self.publish_updates(self.door_update_publications(door, event_name, event, reason))
+        except Exception:
+            current_app.logger.exception(
+                "Could not publish Ably %s update for door %s.",
+                event_name,
+                door.id,
+            )
+            return False
+        return True
 
+    def publish_updates(self, publications):
+        api_key = current_app.config.get("ABLY_API_KEY", "").strip()
+        if api_key and publications:
+            self._publish(api_key, publications)
+
+    def door_update_publications(self, door, event_name, event=None, reason=None):
         viewer_ids = {door.user_id, *(membership.user_id for membership in door.memberships)}
         publications = []
         for viewer_id in viewer_ids:
@@ -119,18 +134,7 @@ class RealtimeService:
                 )
             )
 
-        try:
-            self._publish(api_key, publications)
-        except Exception:
-            # Turso is the source of truth. A realtime delivery problem must not
-            # turn an already-committed sensor update into a failed request.
-            current_app.logger.exception(
-                "Could not publish Ably %s update for door %s.",
-                event_name,
-                door.id,
-            )
-            return False
-        return True
+        return publications
 
     @staticmethod
     def _is_public_demo_door(door_id):

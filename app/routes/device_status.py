@@ -1,11 +1,14 @@
 from flask import Blueprint, current_app, jsonify, request
+from sqlalchemy.orm import joinedload
 
 from app.errors import ApiError
 from app.extensions import db
 from app.models import Door
 from app.security import hash_door_token
-from app.serializers import door_event_to_dict, door_to_dict
+from app.serializers import door_to_dict
+from app.services.background import enabled, kick_device_update, stage_device_update
 from app.services.device_health import (
+    commit_sensor_contact,
     publish_contact_transitions,
     record_device_contact,
 )
@@ -32,19 +35,14 @@ def door_status():
             "validation_error",
         )
 
-    door, event, status_changed = update_door_status(
+    return jsonify(update_door_status(
         token=token,
         status=status,
         device_name=device_name,
         firmware_version=firmware_version,
-    )
-    return jsonify(
-        {
-            "door": door_to_dict(door),
-            "event": door_event_to_dict(event) if event else None,
-            "status_changed": status_changed,
-        }
-    )
+    ))
+
+
 @device_status_bp.post("/device/heartbeat")
 def device_heartbeat():
     data = require_json(request)
@@ -58,7 +56,21 @@ def device_heartbeat():
             "validation_error",
         )
 
-    door = Door.query.filter_by(token_hash=hash_door_token(token)).first()
+    token_hash = hash_door_token(token)
+
+    def write():
+        return record_heartbeat(token_hash, device_name, firmware_version)
+
+    payload, job, door, transitions = commit_sensor_contact(write)
+    if enabled():
+        kick_device_update(job)
+    else:
+        publish_contact_transitions(door, transitions)
+    return jsonify(payload)
+
+
+def record_heartbeat(token_hash, device_name, firmware_version):
+    door = Door.query.options(joinedload(Door.memberships)).filter_by(token_hash=token_hash).first()
     if door is None:
         raise ApiError("Unknown door token.", 404, "unknown_door_token")
 
@@ -68,9 +80,7 @@ def device_heartbeat():
         firmware_version=firmware_version,
         heartbeat=True,
     )
-    db.session.commit()
-    publish_contact_transitions(door, transitions)
-
+    job = stage_device_update(door, None, False, transitions)
     update_requested = bool(
         door.firmware_update_requested_at
         and door.firmware_update_target_version
@@ -78,15 +88,13 @@ def device_heartbeat():
             door.firmware_update_target_version
         )
     )
-    return jsonify(
-        {
-            "door": door_to_dict(door),
-            "firmware_update_requested": update_requested,
-            "firmware_update_target_version": (
-                door.firmware_update_target_version if update_requested else None
-            ),
-            "next_heartbeat_seconds": current_app.config[
-                "DEVICE_HEARTBEAT_INTERVAL_SECONDS"
-            ],
-        }
-    )
+    db.session.flush()
+    payload = {
+        "door": door_to_dict(door),
+        "firmware_update_requested": update_requested,
+        "firmware_update_target_version": (
+            door.firmware_update_target_version if update_requested else None
+        ),
+        "next_heartbeat_seconds": current_app.config["DEVICE_HEARTBEAT_INTERVAL_SECONDS"],
+    }
+    return payload, job, door, transitions

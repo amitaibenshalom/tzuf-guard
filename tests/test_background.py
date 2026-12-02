@@ -146,6 +146,111 @@ def test_failed_publication_keeps_recoverable_jobs(client, auth, app, monkeypatc
     assert dispatch_pending() == len(jobs)
 
 
+def test_sensor_retries_a_rolled_back_transaction_without_duplicate_work(client, auth, app, monkeypatch):
+    door = client.post("/api/doors", headers=auth, json={"name": "Door"}).get_json()
+    app.config["QSTASH_TOKEN"] = "test-token"
+    session = db.session()
+    commit = session.commit
+    rollbacks = []
+    signalled = []
+
+    def commit_with_one_idle_failure():
+        if not rollbacks:
+            raise ValueError("SQLITE_BUSY: interactive transaction was rolled back because the stream was idle")
+        commit()
+
+    def invalidate():
+        rollbacks.append(True)
+        session.rollback()  # Preserve the in-memory SQLite connection in this test.
+
+    def send(job_id, *_args, **kwargs):
+        assert not session.in_transaction()
+        assert kwargs["timeout"] == (0.5, 1.0)
+        signalled.append(job_id)
+
+    monkeypatch.setattr(session, "commit", commit_with_one_idle_failure)
+    monkeypatch.setattr(session, "invalidate", invalidate)
+    monkeypatch.setattr("app.services.background.send_job_message", send)
+
+    report = {"token": door["provisioning_token"], "status": "opened"}
+    first = client.post("/api/door-status", json=report)
+    duplicate = client.post("/api/door-status", json=report)
+    assert first.status_code == duplicate.status_code == 200
+    assert first.get_json()["status_changed"] is True
+    assert duplicate.get_json()["status_changed"] is False
+    assert len(rollbacks) == 1
+    assert DoorEvent.query.count() == 1
+    assert signalled == [BackgroundJob.query.filter_by(kind="device_update").one().id]
+
+
+def test_device_update_worker_publishes_and_queues_delivery_once(client, auth, app, monkeypatch):
+    result = client.post("/api/doors", headers=auth, json={"name": "Door"}).get_json()
+    door_id = result["door"]["id"]
+    client.patch(f"/api/doors/{door_id}", headers=auth, json={"left_open_minutes": 5})
+    client.post("/api/push-devices", headers=auth, json={
+        "platform": "android", "push_token": "ExponentPushToken[test]",
+    })
+    app.config.update(QSTASH_TOKEN="test-token", ABLY_API_KEY="name:secret")
+    publications = []
+
+    def publish(_key, messages):
+        assert not db.session().in_transaction()
+        publications.extend(messages)
+
+    def unavailable(*args, **kwargs):
+        raise requests.Timeout("QStash unavailable")
+
+    monkeypatch.setattr("app.services.background.send_job_message", unavailable)
+    monkeypatch.setattr("app.services.realtime.RealtimeService._publish", staticmethod(publish))
+    report = client.post("/api/door-status", json={"token": result["provisioning_token"], "status": "opened"})
+
+    assert report.status_code == 200
+    assert publications == []
+    job = BackgroundJob.query.filter_by(kind="device_update").one()
+    assert job.completed_at is None
+    assert BackgroundJob.query.filter_by(kind="notification").count() == 0
+
+    path = "/api/internal/jobs"
+    body = json.dumps({"job_id": job.id})
+    for _ in range(2):
+        callback = client.post(path, data=body, headers=qstash_headers(app, path, body))
+        assert callback.status_code == 200
+    assert [event for _, event, _ in publications] == ["door.status.changed"]
+    assert publications[0][2]["event"] == report.get_json()["event"]
+    assert BackgroundJob.query.filter_by(kind="left_open", completed_at=None).count() == 1
+    notification = BackgroundJob.query.filter_by(kind="notification").one()
+    sent = []
+
+    def send(device, *_args):
+        assert not db.session().in_transaction()
+        sent.append(device.push_token)
+        return True
+
+    monkeypatch.setattr("app.services.notifications.notification_service.send_push", send)
+    assert process_job(notification.id) == process_job(notification.id) == "completed"
+    assert sent == ["ExponentPushToken[test]"]
+
+
+def test_superseded_device_update_keeps_history_without_publishing_stale_state(client, auth, app, monkeypatch):
+    result = client.post("/api/doors", headers=auth, json={"name": "Door"}).get_json()
+    app.config.update(QSTASH_TOKEN="test-token", ABLY_API_KEY="name:secret")
+    publications = []
+    monkeypatch.setattr("app.services.background.send_job_message", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        "app.services.realtime.RealtimeService._publish",
+        staticmethod(lambda _key, messages: publications.extend(messages)),
+    )
+    for status in ("opened", "closed"):
+        assert client.post(
+            "/api/door-status", json={"token": result["provisioning_token"], "status": status},
+        ).status_code == 200
+    earlier, later = BackgroundJob.query.filter_by(kind="device_update").order_by(BackgroundJob.created_at).all()
+
+    assert process_job(later.id) == process_job(earlier.id) == "completed"
+    assert [payload["door"]["last_status"] for _, _, payload in publications] == ["closed"]
+    assert DoorEvent.query.count() == 2
+
+
 def test_filtered_history_uses_local_boundaries_and_stable_cursor(client, auth, app):
     result = client.post("/api/doors", headers=auth, json={"name": "History"}).get_json()
     door_id = result["door"]["id"]
