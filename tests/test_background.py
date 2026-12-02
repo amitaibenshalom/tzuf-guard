@@ -356,6 +356,54 @@ def test_job_releases_lease_after_turso_rollback(client, auth, app, monkeypatch)
     assert job.completed_at is not None
 
 
+def test_turso_claim_recovers_lost_reply_without_multiple_pushes(client, auth, app, monkeypatch):
+    from app.services.background import create_job
+    from app.services.turso import TursoStatementError, TursoTransportError
+
+    user_id = User.query.one().id
+    db.session.add(PushDevice(user_id=user_id, platform="android", push_token="ExponentPushToken[test]"))
+    job = create_job("notification", {"title": "Door opened", "body": "Test"}, key="lost-claim", user_id=user_id)
+    db.session.commit()
+    job_id = job.id
+    claims = []
+    pushes = []
+
+    def execute(command):
+        assert command["type"] == "execute"
+        assert not db.session().in_transaction()
+        statement = command["stmt"]
+        sql = statement["sql"]
+        is_claim = "attempts=" in sql
+        if is_claim:
+            claims.append(sql)
+            if len(claims) == 1:
+                raise TursoStatementError("SQLITE_BUSY")
+        connection = db.engine.raw_connection()
+        try:
+            cursor = connection.cursor()
+            cursor.execute(sql, [arg.get("value") for arg in statement["args"]])
+            count = cursor.rowcount
+            connection.commit()
+        finally:
+            connection.close()
+        if is_claim:
+            raise TursoTransportError("ReadTimeout")
+        return {"affected_row_count": count}
+
+    monkeypatch.setattr("app.services.background.uses_turso", lambda: True)
+    monkeypatch.setattr("app.services.turso.execute_pipeline", execute)
+    monkeypatch.setattr(
+        "app.services.notifications.notification_service.send_push",
+        lambda device, *_args: pushes.append(device.id) or True,
+    )
+
+    assert process_job(job_id) == process_job(job_id) == "completed"
+    assert len(claims) == 2
+    assert len(pushes) == 1
+    assert job.attempts == 1
+    assert job.completed_at is not None
+
+
 def test_filtered_history_uses_local_boundaries_and_stable_cursor(client, auth, app):
     result = client.post("/api/doors", headers=auth, json={"name": "History"}).get_json()
     door_id = result["door"]["id"]

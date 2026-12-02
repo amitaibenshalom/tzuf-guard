@@ -4,19 +4,22 @@ import json
 import logging
 import math
 from datetime import timedelta
+from time import sleep
 from uuid import uuid4
 
 import requests
 from cryptography.fernet import Fernet
 from flask import current_app
-from sqlalchemy import or_
+from sqlalchemy import or_, update
 from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.exc import DBAPIError
 
 from app.device_state import as_utc, door_is_online
 from app.extensions import db
 from app.models import BackgroundJob, DoorInvitation, PasswordResetToken, User, utcnow
 from app.security import hash_reset_token
 from app.serializers import isoformat
+from app.services.turso import TursoStatementError, TursoTransportError, execute_write, uses_turso
 
 logger = logging.getLogger(__name__)
 REMINDER_MINUTES = (0, 2, 5, 15, 30)
@@ -177,6 +180,49 @@ def send_job_batch(signals):
         raise ValueError("QStash did not confirm all device jobs")
 
 
+def close_job_transaction():
+    from app.services.device_health import is_aborted_turso_transaction
+
+    try:
+        db.session.rollback()
+    except (DBAPIError, ValueError) as error:
+        if not is_aborted_turso_transaction(error):
+            raise
+        db.session().invalidate()
+
+
+def write_job_state(statement, *, idempotent=True):
+    if not uses_turso():
+        count = db.session.execute(statement.execution_options(synchronize_session=False)).rowcount
+        db.session.commit()
+        return count
+
+    close_job_transaction()
+    for attempt in range(2):
+        try:
+            return execute_write(statement)
+        except TursoStatementError as error:
+            if attempt or not error.code.startswith("SQLITE_BUSY"):
+                raise
+        except TursoTransportError:
+            if attempt or not idempotent:
+                raise
+        sleep(0.025)
+
+
+def leased_job_update(job_id, leased_until):
+    return update(BackgroundJob).where(
+        BackgroundJob.id == job_id,
+        BackgroundJob.lease_until == leased_until,
+        BackgroundJob.completed_at.is_(None),
+    )
+
+
+def checkpoint_notification(job_id, leased_until, payload):
+    if not write_job_state(leased_job_update(job_id, leased_until).values(payload=encrypt_payload(payload))):
+        raise JobLeaseBusy()
+
+
 def publish_job(job):
     if not enabled() or job.completed_at is not None or job.cancelled_at is not None:
         return False
@@ -184,7 +230,7 @@ def publish_job(job):
     due_at = job.due_at
     next_dispatch_at = job.next_dispatch_at
     door_id = job.door_id if job.kind == "device_update" else None
-    db.session.commit()
+    close_job_transaction()
     now = utcnow()
     try:
         send_job_message(job_id, due_at, next_dispatch_at, timeout=(3, 8), door_id=door_id)
@@ -197,10 +243,12 @@ def publish_job(job):
         # A periodic sweep can recover jobs whose delivery retries were exhausted.
         next_retry = max(as_utc(due_at), now) + timedelta(minutes=30)
         published = True
-    BackgroundJob.query.filter_by(
-        id=job_id, next_dispatch_at=next_dispatch_at, completed_at=None, cancelled_at=None,
-    ).update({BackgroundJob.next_dispatch_at: next_retry}, synchronize_session=False)
-    db.session.commit()
+    write_job_state(update(BackgroundJob).where(
+        BackgroundJob.id == job_id,
+        BackgroundJob.next_dispatch_at == next_dispatch_at,
+        BackgroundJob.completed_at.is_(None),
+        BackgroundJob.cancelled_at.is_(None),
+    ).values(next_dispatch_at=next_retry))
     return published
 
 
@@ -238,21 +286,24 @@ def process_job(job_id):
         publish_job(job)
         return "rescheduled"
     leased_until = now + timedelta(minutes=2)
-    claimed = BackgroundJob.query.filter(
+    claim = update(BackgroundJob).where(
         BackgroundJob.id == job_id,
         BackgroundJob.completed_at.is_(None),
         BackgroundJob.cancelled_at.is_(None),
         or_(BackgroundJob.lease_until.is_(None), BackgroundJob.lease_until <= now),
-    ).update({
-        BackgroundJob.lease_until: leased_until,
-        BackgroundJob.attempts: BackgroundJob.attempts + 1,
-    }, synchronize_session=False)
-    db.session.commit()
+    ).values(lease_until=leased_until, attempts=BackgroundJob.attempts + 1)
+    try:
+        claimed = write_job_state(claim, idempotent=False)
+    except TursoTransportError:
+        # A lost reply may hide a successful claim. Verify ownership before
+        # starting delivery and avoid incrementing attempts a second time.
+        actual_lease = db.session.query(BackgroundJob.lease_until).filter_by(id=job_id).scalar()
+        if as_utc(actual_lease) != leased_until:
+            raise
+        claimed = True
     if not claimed:
         raise JobLeaseBusy()
-    leased_job = BackgroundJob.query.filter_by(
-        id=job_id, lease_until=leased_until, completed_at=None,
-    )
+    leased_job = leased_job_update(job_id, leased_until)
     try:
         db.session.refresh(job)
         payload = decrypt_payload(job.payload)
@@ -271,12 +322,9 @@ def process_job(job_id):
         else:
             raise ValueError("Unsupported job type")
         # Clear sensitive contents promptly after the job finishes.
-        leased_job.update({
-            BackgroundJob.completed_at: utcnow(),
-            BackgroundJob.lease_until: None,
-            BackgroundJob.payload: encrypt_payload({}),
-        }, synchronize_session=False)
-        db.session.commit()
+        write_job_state(leased_job.values(
+            completed_at=utcnow(), lease_until=None, payload=encrypt_payload({}),
+        ))
     except Exception as error:
         from app.services.device_health import is_aborted_turso_transaction
 
@@ -284,12 +332,10 @@ def process_job(job_id):
             if is_aborted_turso_transaction(error):
                 db.session().invalidate()
             else:
-                db.session.rollback()
-            leased_job.update({
-                BackgroundJob.lease_until: None,
-                BackgroundJob.next_dispatch_at: utcnow() + timedelta(minutes=5),
-            }, synchronize_session=False)
-            db.session.commit()
+                close_job_transaction()
+            write_job_state(leased_job.values(
+                lease_until=None, next_dispatch_at=utcnow() + timedelta(minutes=5),
+            ))
         except Exception:
             db.session().invalidate()
             logger.exception("Could not release background job lease job_id=%s", job_id)

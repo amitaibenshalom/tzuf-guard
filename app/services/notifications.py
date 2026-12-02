@@ -111,7 +111,7 @@ class NotificationService:
                 self.send_push(device, title, body, data)
 
     def deliver_job(self, job, payload):
-        from app.services.background import encrypt_payload
+        from app.services.background import checkpoint_notification, close_job_transaction
 
         if not current_app.config["NOTIFICATIONS_ENABLED"] or job.user is None:
             return
@@ -135,10 +135,11 @@ class NotificationService:
                     return
 
         delivered = payload.setdefault("delivered", [])
+        job_id, leased_until = job.id, job.lease_until
         devices = PushDevice.query.filter_by(user_id=job.user_id).all()
         for device in devices:
             db.session.expunge(device)
-        db.session.commit()
+        close_job_transaction()
         failed = False
         for device in devices:
             delivery_key = f"expo:{device.id}"
@@ -146,8 +147,7 @@ class NotificationService:
                 continue
             if self.send_push(device, payload["title"], payload["body"], payload.get("data")):
                 delivered.append(delivery_key)
-                job.payload = encrypt_payload(payload)
-                db.session.commit()
+                checkpoint_notification(job_id, leased_until, payload)
             else:
                 failed = True
 
