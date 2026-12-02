@@ -233,6 +233,9 @@ def test_device_update_worker_publishes_and_queues_delivery_once(client, auth, a
 
 def test_superseded_device_update_keeps_history_without_publishing_stale_state(client, auth, app, monkeypatch):
     result = client.post("/api/doors", headers=auth, json={"name": "Door"}).get_json()
+    client.post("/api/push-devices", headers=auth, json={
+        "platform": "android", "push_token": "ExponentPushToken[test]",
+    })
     app.config.update(QSTASH_TOKEN="test-token", ABLY_API_KEY="name:secret")
     publications = []
     monkeypatch.setattr("app.services.background.send_job_message", lambda *args, **kwargs: None)
@@ -249,6 +252,14 @@ def test_superseded_device_update_keeps_history_without_publishing_stale_state(c
     assert process_job(later.id) == process_job(earlier.id) == "completed"
     assert [payload["door"]["last_status"] for _, _, payload in publications] == ["closed"]
     assert DoorEvent.query.count() == 2
+    sent = []
+    monkeypatch.setattr(
+        "app.services.notifications.notification_service.send_push",
+        lambda _device, _title, _body, data: sent.append((data["event_id"], data["status"])) or True,
+    )
+    for notification in BackgroundJob.query.filter_by(kind="notification").all():
+        assert process_job(notification.id) == "completed"
+    assert [status for _, status in sorted(sent)] == ["opened", "closed"]
 
 
 def test_filtered_history_uses_local_boundaries_and_stable_cursor(client, auth, app):

@@ -13,7 +13,7 @@ EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send"
 
 
 class NotificationService:
-    def send_door_status_changed(self, door, previous_status, *, queue_key=None):
+    def send_door_status_changed(self, door, previous_status, *, event=None):
         if not current_app.config["NOTIFICATIONS_ENABLED"]:
             return
 
@@ -26,24 +26,30 @@ class NotificationService:
             if membership.notifications_enabled
         )
         location = f" in {door.location}" if door.location else ""
-        if door.last_status == "opened":
+        status = door.last_status if event is None else event.status
+        changed_at = door.status_changed_at if event is None else event.received_at
+        if status == "opened":
             title = f"🚨 {door.name} opened!"
             body = f"🚪 Someone opened {door.name}{location}."
         else:
             title = f"✅ {door.name} closed"
-            body = f"🔒 {door.name}{location} is now closed."
+            body = f"🔒 {door.name}{location} closed." if event else f"🔒 {door.name}{location} is now closed."
+
+        data = {
+            "door_id": str(door.id),
+            "status": status,
+            "previous_status": previous_status or "",
+            "status_changed_at": isoformat(changed_at),
+        }
+        if event is not None:
+            data["event_id"] = event.id
 
         self._send_to_users(
             recipients,
             title,
             body,
-            {
-                "door_id": str(door.id),
-                "status": door.last_status,
-                "previous_status": previous_status or "",
-                "status_changed_at": isoformat(door.status_changed_at),
-            },
-            queue_key=queue_key,
+            data,
+            queue_key=f"door-event:{event.id}" if event is not None else None,
         )
 
     def send_sensor_offline(self, door):
@@ -108,10 +114,11 @@ class NotificationService:
             )
             if preference is None or not preference.notifications_enabled:
                 return
-            opening = payload.get("data", {}).get("status_changed_at")
-            if opening and opening != isoformat(door.status_changed_at):
+            data = payload.get("data", {})
+            opening = data.get("status_changed_at")
+            if opening and "event_id" not in data and opening != isoformat(door.status_changed_at):
                 return
-            if payload.get("data", {}).get("event") == "sensor_offline":
+            if data.get("event") == "sensor_offline":
                 from app.device_state import door_is_online
                 if door_is_online(door):
                     return

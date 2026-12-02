@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
 
@@ -112,15 +114,15 @@ def deliver_device_update(door_id, payload):
 
     publications = []
     if payload["changed_at"] is not None:
-        if payload["changed_at"] != isoformat(door.status_changed_at):
-            return
-        event = DoorEvent.query.filter_by(door_id=door_id, received_at=door.status_changed_at).first()
+        changed_at = datetime.fromisoformat(payload["changed_at"])
+        event = DoorEvent.query.filter_by(door_id=door_id, received_at=changed_at).first()
         if event is not None:
-            prepare_reminders(door)
             notification_service.send_door_status_changed(
-                door, payload["previous_status"], queue_key=f"door-event:{event.id}",
+                door, payload["previous_status"], event=event,
             )
-            publications.extend(realtime_service.door_update_publications(door, DOOR_STATUS_EVENT, event))
+            if payload["changed_at"] == isoformat(door.status_changed_at):
+                prepare_reminders(door)
+                publications.extend(realtime_service.door_update_publications(door, DOOR_STATUS_EVENT, event))
     if payload["recovered"] and door.offline_since is None:
         publications.extend(realtime_service.door_update_publications(door, DOOR_HEALTH_EVENT, reason="online"))
     if payload["device_changed"]:
