@@ -2,7 +2,6 @@ from flask import Blueprint, current_app, jsonify, request
 from sqlalchemy.orm import joinedload
 
 from app.errors import ApiError
-from app.extensions import db
 from app.models import Door
 from app.security import hash_door_token
 from app.serializers import door_to_dict
@@ -14,6 +13,7 @@ from app.services.device_health import (
 )
 from app.services.doors import update_door_status
 from app.services.firmware import version_key
+from app.services.turso_sensor import flush_sensor_contact
 from app.validation import require_json, string_field, validate_status
 
 device_status_bp = Blueprint("device_status", __name__)
@@ -81,6 +81,7 @@ def record_heartbeat(token_hash, device_name, firmware_version):
         heartbeat=True,
     )
     job = stage_device_update(door, None, False, transitions)
+    signal = (job.id, job.door_id, job.due_at) if job is not None else None
     update_requested = bool(
         door.firmware_update_requested_at
         and door.firmware_update_target_version
@@ -88,7 +89,7 @@ def record_heartbeat(token_hash, device_name, firmware_version):
             door.firmware_update_target_version
         )
     )
-    db.session.flush()
+    flush_sensor_contact(door, job=job)
     payload = {
         "door": door_to_dict(door),
         "firmware_update_requested": update_requested,
@@ -97,4 +98,4 @@ def record_heartbeat(token_hash, device_name, firmware_version):
         ),
         "next_heartbeat_seconds": current_app.config["DEVICE_HEARTBEAT_INTERVAL_SECONDS"],
     }
-    return payload, job, door, transitions
+    return payload, signal, door, transitions

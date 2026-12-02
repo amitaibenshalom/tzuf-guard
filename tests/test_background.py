@@ -156,7 +156,10 @@ def test_sensor_retries_a_rolled_back_transaction_without_duplicate_work(client,
 
     def commit_with_one_idle_failure():
         if not rollbacks:
-            raise ValueError("SQLITE_BUSY: interactive transaction was rolled back because the stream was idle")
+            try:
+                raise ValueError("SQLITE_BUSY: interactive transaction was rolled back because the stream was idle")
+            except ValueError:
+                raise ValueError("SQLITE_UNKNOWN: cannot rollback - no transaction is active")
         commit()
 
     def invalidate():
@@ -181,6 +184,46 @@ def test_sensor_retries_a_rolled_back_transaction_without_duplicate_work(client,
     assert len(rollbacks) == 1
     assert DoorEvent.query.count() == 1
     assert signalled == [BackgroundJob.query.filter_by(kind="device_update").one().id]
+
+
+def test_turso_sensor_batch_retries_a_superseded_snapshot_atomically(client, auth, app, monkeypatch):
+    from app.services.turso_sensor import encode_argument, write_turso_contact
+
+    created = client.post("/api/doors", headers=auth, json={"name": "Door"}).get_json()
+    door_id = created["door"]["id"]
+    app.config["QSTASH_TOKEN"] = "test-token"
+    changes = []
+
+    def execute(statements):
+        connection = db.engine.raw_connection()
+        try:
+            cursor = connection.cursor()
+            if not changes:
+                cursor.execute("UPDATE doors SET name = ?, updated_at = ? WHERE id = ?", [
+                    "Renamed concurrently", encode_argument(utcnow())["value"], door_id,
+                ])
+                connection.commit()
+            cursor.execute("BEGIN IMMEDIATE")
+            results = []
+            for sql, args in statements:
+                cursor.execute(sql, [encode_argument(value).get("value") for value in args])
+                results.append({"affected_row_count": cursor.rowcount, "last_insert_rowid": cursor.lastrowid})
+            connection.commit()
+            changes.append([result["affected_row_count"] for result in results])
+            return results
+        finally:
+            connection.close()
+
+    monkeypatch.setattr("app.services.doors.flush_sensor_contact", write_turso_contact)
+    monkeypatch.setattr("app.services.turso_sensor.execute_batch", execute)
+    monkeypatch.setattr("app.services.background.send_job_message", lambda *args, **kwargs: None)
+    report = client.post("/api/door-status", json={"token": created["provisioning_token"], "status": "opened"})
+    assert report.status_code == 200
+    assert report.get_json()["door"]["name"] == "Renamed concurrently"
+    assert changes == [[0, 0, 0], [1, 1, 1]]
+    assert report.get_json()["event"]["id"] == DoorEvent.query.one().id
+    assert report.get_json()["event"]["door_id"] == door_id
+    assert BackgroundJob.query.filter_by(kind="device_update").count() == 1
 
 
 def test_device_update_worker_publishes_and_queues_delivery_once(client, auth, app, monkeypatch):

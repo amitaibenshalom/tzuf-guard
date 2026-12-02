@@ -62,11 +62,12 @@ def stage_device_update(door, previous_status, status_changed, transitions):
         "recovered": transitions["recovered"],
         "device_changed": transitions["firmware_changed"] or transitions["update_completed"],
     }
-    db.session.add(BackgroundJob(
+    job = BackgroundJob(
         id=job_id, deduplication_key=f"device-update:{job_id}", kind="device_update",
         door_id=door.id, payload=encrypt_payload(payload), due_at=now, next_dispatch_at=now,
-    ))
-    return job_id, door.id, now
+    )
+    db.session.add(job)
+    return job
 
 
 def kick_device_update(job):

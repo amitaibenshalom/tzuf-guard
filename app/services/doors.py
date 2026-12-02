@@ -27,6 +27,7 @@ from app.services.realtime import (
     DOOR_STATUS_EVENT,
     realtime_service,
 )
+from app.services.turso_sensor import flush_sensor_contact
 
 
 def create_door_for_user(user, name, token, location=None):
@@ -89,7 +90,7 @@ def _record_door_status(token_hash, status, device_name, firmware_version):
     if status_changed:
         door.status_changed_at = received_at
         event = DoorEvent(
-            door=door,
+            door_id=door.id,
             status=status,
             device_name=device_name,
             received_at=received_at,
@@ -98,13 +99,14 @@ def _record_door_status(token_hash, status, device_name, firmware_version):
         if not enabled():
             prepare_reminders(door)
     job = stage_device_update(door, previous_status, status_changed, transitions)
-    db.session.flush()
+    signal = (job.id, job.door_id, job.due_at) if job is not None else None
+    flush_sensor_contact(door, event=event, job=job)
     payload = {
         "door": door_to_dict(door),
         "event": door_event_to_dict(event) if event else None,
         "status_changed": status_changed,
     }
-    return payload, job, door, event, previous_status, transitions
+    return payload, signal, door, event, previous_status, transitions
 
 
 def deliver_device_update(door_id, payload):

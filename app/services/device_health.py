@@ -10,6 +10,7 @@ from app.models import Door, utcnow
 from app.services.firmware import version_key
 from app.services.notifications import notification_service
 from app.services.realtime import realtime_service
+from app.services.turso_sensor import SensorWriteConflict
 
 logger = logging.getLogger(__name__)
 
@@ -22,17 +23,27 @@ def commit_sensor_contact(write):
             result = write()
             db.session.commit()
             return result
-        except (DBAPIError, ValueError) as error:
-            cause = error.orig if isinstance(error, DBAPIError) else error
-            message = str(cause)
-            if "SQLITE_BUSY" not in message or "interactive transaction was rolled back" not in message:
-                raise
-            # Turso has already rolled back and this stream cannot be reused.
-            db.session().invalidate()
+        except (DBAPIError, ValueError, SensorWriteConflict) as error:
+            if not isinstance(error, SensorWriteConflict):
+                if not is_aborted_turso_transaction(error):
+                    raise
+                # Turso has already rolled back and this stream cannot be reused.
+                db.session().invalidate()
             if attempt or monotonic() >= retry_before:
                 logger.warning("Sensor report deferred after Turso rolled back its transaction")
                 raise ApiError("Sensor report could not be saved. Retry shortly.", 503, "sensor_retry") from error
             logger.info("Retrying rolled-back sensor transaction")
+
+
+def is_aborted_turso_transaction(error):
+    while error is not None:
+        cause = error.orig if isinstance(error, DBAPIError) else error
+        message = str(cause)
+        if "SQLITE_BUSY" in message and "interactive transaction was rolled back" in message:
+            return True
+        # The driver can obscure the first error while SQLAlchemy rolls back.
+        error = error.__cause__ or error.__context__
+    return False
 
 
 def record_device_contact(
