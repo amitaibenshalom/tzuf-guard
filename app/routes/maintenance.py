@@ -7,7 +7,7 @@ from flask import Blueprint, current_app, jsonify, request
 from qstash import Receiver
 
 from app.errors import ApiError
-from app.services.background import cleanup_expired_records, dispatch_pending, enabled, process_job
+from app.services.background import JobLeaseBusy, cleanup_expired_records, dispatch_pending, enabled, process_job
 from app.services.device_health import mark_stale_doors_offline
 from app.validation import require_json, string_field
 
@@ -41,6 +41,8 @@ def run_background_job():
     job_id = string_field(data, "job_id", max_length=32)
     try:
         result = process_job(job_id)
+    except JobLeaseBusy:
+        raise ApiError("Job is already running. Retry shortly.", 503, "job_busy") from None
     except Exception:
         logger.exception("Background job failed job_id=%s", job_id)
         raise ApiError("Job will be retried.", 503, "job_retry")

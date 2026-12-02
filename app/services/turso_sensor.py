@@ -18,14 +18,14 @@ class SensorWriteConflict(Exception):
     """A batch was rolled back or its input snapshot was superseded."""
 
 
-def flush_sensor_contact(door, *, event=None, job=None):
+def flush_sensor_contact(door, *, event=None, jobs=()):
     if db.engine.url.drivername != "sqlite+libsql" or not current_app.config.get("QSTASH_TOKEN"):
         db.session.flush()
         return
-    write_turso_contact(door, event=event, job=job)
+    write_turso_contact(door, event=event, jobs=jobs)
 
 
-def write_turso_contact(door, *, event=None, job=None):
+def write_turso_contact(door, *, event=None, jobs=()):
     previous_update = door.updated_at
     door.updated_at = utcnow()
     state = inspect(door)
@@ -47,12 +47,12 @@ def write_turso_contact(door, *, event=None, job=None):
             "SELECT ?, ?, ?, ? WHERE changes() = 1",
             [door.id, event.status, event.device_name, event.received_at],
         ))
-    if job is not None:
+    for job in jobs:
         statements.append((
-            "INSERT INTO background_jobs (id, deduplication_key, kind, door_id, payload, "
+            "INSERT INTO background_jobs (id, deduplication_key, kind, door_id, user_id, payload, "
             "due_at, next_dispatch_at, attempts, created_at) "
-            "SELECT ?, ?, ?, ?, ?, ?, ?, 0, ? WHERE changes() = 1",
-            [job.id, job.deduplication_key, job.kind, door.id, job.payload,
+            "SELECT ?, ?, ?, ?, ?, ?, ?, ?, 0, ? WHERE changes() = 1",
+            [job.id, job.deduplication_key, job.kind, door.id, job.user_id, job.payload,
              job.due_at, job.next_dispatch_at, job.due_at],
         ))
 

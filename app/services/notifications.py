@@ -16,15 +16,30 @@ class NotificationService:
     def send_door_status_changed(self, door, previous_status, *, event=None):
         if not current_app.config["NOTIFICATIONS_ENABLED"]:
             return
-
-        recipients = []
-        if door.notifications_enabled:
-            recipients.append(door.user_id)
-        recipients.extend(
-            membership.user_id
-            for membership in door.memberships
-            if membership.notifications_enabled
+        recipients, payload = self._door_status_notification(door, previous_status, event)
+        self._send_to_users(
+            recipients,
+            payload["title"],
+            payload["body"],
+            payload["data"],
+            queue_key=f"door-event:{event.id}" if event is not None else None,
         )
+
+    def stage_door_status_notifications(self, door, previous_status, event):
+        from app.services.background import stage_job
+
+        if not current_app.config["NOTIFICATIONS_ENABLED"]:
+            return []
+        recipients, payload = self._door_status_notification(door, previous_status, event)
+        return [
+            stage_job("notification", payload, door_id=door.id, user_id=user_id)
+            for user_id in recipients
+        ]
+
+    def _door_status_notification(self, door, previous_status, event):
+        recipients = {membership.user_id for membership in door.memberships if membership.notifications_enabled}
+        if door.notifications_enabled:
+            recipients.add(door.user_id)
         location = f" in {door.location}" if door.location else ""
         status = door.last_status if event is None else event.status
         changed_at = door.status_changed_at if event is None else event.received_at
@@ -41,16 +56,11 @@ class NotificationService:
             "previous_status": previous_status or "",
             "status_changed_at": isoformat(changed_at),
         }
-        if event is not None:
+        if event is not None and event.id is not None:
             data["event_id"] = event.id
-
-        self._send_to_users(
-            recipients,
-            title,
-            body,
-            data,
-            queue_key=f"door-event:{event.id}" if event is not None else None,
-        )
+        elif event is not None:
+            data["event"] = "door_status_changed"
+        return recipients, {"title": title, "body": body, "data": data}
 
     def send_sensor_offline(self, door):
         if not current_app.config["NOTIFICATIONS_ENABLED"]:
@@ -116,7 +126,8 @@ class NotificationService:
                 return
             data = payload.get("data", {})
             opening = data.get("status_changed_at")
-            if opening and "event_id" not in data and opening != isoformat(door.status_changed_at):
+            is_door_event = "event_id" in data or data.get("event") == "door_status_changed"
+            if opening and not is_door_event and opening != isoformat(door.status_changed_at):
                 return
             if data.get("event") == "sensor_offline":
                 from app.device_state import door_is_online

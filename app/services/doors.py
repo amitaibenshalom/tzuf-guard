@@ -11,7 +11,8 @@ from app.serializers import door_event_to_dict, door_to_dict, isoformat
 from app.services.background import (
     dispatch_pending,
     enabled,
-    kick_device_update,
+    job_signal,
+    kick_device_jobs,
     prepare_reminders,
     stage_device_update,
 )
@@ -54,9 +55,9 @@ def update_door_status(token, status, device_name=None, firmware_version=None):
     def write():
         return _record_door_status(token_hash, status, device_name, firmware_version)
 
-    payload, job, door, event, previous_status, transitions = commit_sensor_contact(write)
+    payload, signals, door, event, previous_status, transitions = commit_sensor_contact(write)
     if enabled():
-        kick_device_update(job)
+        kick_device_jobs(signals)
     else:
         if event is not None:
             realtime_service.publish_door_status_changed(door, event)
@@ -87,6 +88,7 @@ def _record_door_status(token_hash, status, device_name, firmware_version):
     door.last_status = status
 
     event = None
+    jobs = []
     if status_changed:
         door.status_changed_at = received_at
         event = DoorEvent(
@@ -96,17 +98,21 @@ def _record_door_status(token_hash, status, device_name, firmware_version):
             received_at=received_at,
         )
         db.session.add(event)
-        if not enabled():
+        if enabled():
+            jobs.extend(notification_service.stage_door_status_notifications(door, previous_status, event))
+        else:
             prepare_reminders(door)
-    job = stage_device_update(door, previous_status, status_changed, transitions)
-    signal = (job.id, job.door_id, job.due_at) if job is not None else None
-    flush_sensor_contact(door, event=event, job=job)
+    job = stage_device_update(door, status_changed, transitions)
+    if job is not None:
+        jobs.append(job)
+    signals = [job_signal(job) for job in jobs]
+    flush_sensor_contact(door, event=event, jobs=jobs)
     payload = {
         "door": door_to_dict(door),
         "event": door_event_to_dict(event) if event else None,
         "status_changed": status_changed,
     }
-    return payload, signal, door, event, previous_status, transitions
+    return payload, signals, door, event, previous_status, transitions
 
 
 def deliver_device_update(door_id, payload):
@@ -119,9 +125,9 @@ def deliver_device_update(door_id, payload):
         changed_at = datetime.fromisoformat(payload["changed_at"])
         event = DoorEvent.query.filter_by(door_id=door_id, received_at=changed_at).first()
         if event is not None:
-            notification_service.send_door_status_changed(
-                door, payload["previous_status"], event=event,
-            )
+            # Jobs queued before notifications were staged with the sensor report.
+            if not payload.get("notifications_staged"):
+                notification_service.send_door_status_changed(door, payload["previous_status"], event=event)
             if payload["changed_at"] == isoformat(door.status_changed_at):
                 prepare_reminders(door)
                 publications.extend(realtime_service.door_update_publications(door, DOOR_STATUS_EVENT, event))
@@ -132,4 +138,4 @@ def deliver_device_update(door_id, payload):
 
     db.session.commit()
     realtime_service.publish_updates(publications)
-    dispatch_pending(door_id=door_id)
+    dispatch_pending(door_id=door_id, kind="left_open" if payload.get("notifications_staged") else None)

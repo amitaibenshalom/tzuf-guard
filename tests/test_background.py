@@ -132,10 +132,16 @@ def test_failed_publication_keeps_recoverable_jobs(client, auth, app, monkeypatc
     jobs = BackgroundJob.query.filter_by(door_id=door.id, completed_at=None).all()
     assert jobs
     assert calls
-    for _url, arguments in calls:
-        assert set(arguments["json"]) == {"job_id"}
-        # QStash rejects colons in the public deduplication header.
-        assert ":" not in arguments["headers"]["Upstash-Deduplication-Id"]
+    for url, arguments in calls:
+        if url.endswith("/v2/batch"):
+            for message in arguments["json"]:
+                assert set(json.loads(message["body"])) == {"job_id"}
+                assert ":" not in message["headers"]["Upstash-Deduplication-Id"]
+            assert "Upstash-Flow-Control-Key" not in arguments["json"][0]["headers"]
+            assert arguments["json"][-1]["headers"]["Upstash-Flow-Control-Value"] == "parallelism=1"
+        else:
+            assert set(arguments["json"]) == {"job_id"}
+            assert ":" not in arguments["headers"]["Upstash-Deduplication-Id"]
     for job in jobs:
         job.next_dispatch_at = utcnow() - timedelta(seconds=1)
     db.session.commit()
@@ -166,14 +172,13 @@ def test_sensor_retries_a_rolled_back_transaction_without_duplicate_work(client,
         rollbacks.append(True)
         session.rollback()  # Preserve the in-memory SQLite connection in this test.
 
-    def send(job_id, *_args, **kwargs):
+    def send(signals):
         assert not session.in_transaction()
-        assert kwargs["timeout"] == (0.5, 1.0)
-        signalled.append(job_id)
+        signalled.extend(signal[0] for signal in signals)
 
     monkeypatch.setattr(session, "commit", commit_with_one_idle_failure)
     monkeypatch.setattr(session, "invalidate", invalidate)
-    monkeypatch.setattr("app.services.background.send_job_message", send)
+    monkeypatch.setattr("app.services.background.send_job_batch", send)
 
     report = {"token": door["provisioning_token"], "status": "opened"}
     first = client.post("/api/door-status", json=report)
@@ -183,7 +188,10 @@ def test_sensor_retries_a_rolled_back_transaction_without_duplicate_work(client,
     assert duplicate.get_json()["status_changed"] is False
     assert len(rollbacks) == 1
     assert DoorEvent.query.count() == 1
-    assert signalled == [BackgroundJob.query.filter_by(kind="device_update").one().id]
+    assert signalled == [
+        BackgroundJob.query.filter_by(kind="notification").one().id,
+        BackgroundJob.query.filter_by(kind="device_update").one().id,
+    ]
 
 
 def test_turso_sensor_batch_retries_a_superseded_snapshot_atomically(client, auth, app, monkeypatch):
@@ -216,17 +224,18 @@ def test_turso_sensor_batch_retries_a_superseded_snapshot_atomically(client, aut
 
     monkeypatch.setattr("app.services.doors.flush_sensor_contact", write_turso_contact)
     monkeypatch.setattr("app.services.turso_sensor.execute_batch", execute)
-    monkeypatch.setattr("app.services.background.send_job_message", lambda *args, **kwargs: None)
+    monkeypatch.setattr("app.services.background.send_job_batch", lambda signals: None)
     report = client.post("/api/door-status", json={"token": created["provisioning_token"], "status": "opened"})
     assert report.status_code == 200
     assert report.get_json()["door"]["name"] == "Renamed concurrently"
-    assert changes == [[0, 0, 0], [1, 1, 1]]
+    assert changes == [[0, 0, 0, 0], [1, 1, 1, 1]]
     assert report.get_json()["event"]["id"] == DoorEvent.query.one().id
     assert report.get_json()["event"]["door_id"] == door_id
     assert BackgroundJob.query.filter_by(kind="device_update").count() == 1
+    assert BackgroundJob.query.filter_by(kind="notification").count() == 1
 
 
-def test_device_update_worker_publishes_and_queues_delivery_once(client, auth, app, monkeypatch):
+def test_push_delivers_while_live_update_is_still_queued(client, auth, app, monkeypatch):
     result = client.post("/api/doors", headers=auth, json={"name": "Door"}).get_json()
     door_id = result["door"]["id"]
     client.patch(f"/api/doors/{door_id}", headers=auth, json={"left_open_minutes": 5})
@@ -244,6 +253,7 @@ def test_device_update_worker_publishes_and_queues_delivery_once(client, auth, a
         raise requests.Timeout("QStash unavailable")
 
     monkeypatch.setattr("app.services.background.send_job_message", unavailable)
+    monkeypatch.setattr("app.services.background.send_job_batch", unavailable)
     monkeypatch.setattr("app.services.realtime.RealtimeService._publish", staticmethod(publish))
     report = client.post("/api/door-status", json={"token": result["provisioning_token"], "status": "opened"})
 
@@ -251,16 +261,6 @@ def test_device_update_worker_publishes_and_queues_delivery_once(client, auth, a
     assert publications == []
     job = BackgroundJob.query.filter_by(kind="device_update").one()
     assert job.completed_at is None
-    assert BackgroundJob.query.filter_by(kind="notification").count() == 0
-
-    path = "/api/internal/jobs"
-    body = json.dumps({"job_id": job.id})
-    for _ in range(2):
-        callback = client.post(path, data=body, headers=qstash_headers(app, path, body))
-        assert callback.status_code == 200
-    assert [event for _, event, _ in publications] == ["door.status.changed"]
-    assert publications[0][2]["event"] == report.get_json()["event"]
-    assert BackgroundJob.query.filter_by(kind="left_open", completed_at=None).count() == 1
     notification = BackgroundJob.query.filter_by(kind="notification").one()
     sent = []
 
@@ -272,6 +272,17 @@ def test_device_update_worker_publishes_and_queues_delivery_once(client, auth, a
     monkeypatch.setattr("app.services.notifications.notification_service.send_push", send)
     assert process_job(notification.id) == process_job(notification.id) == "completed"
     assert sent == ["ExponentPushToken[test]"]
+    assert job.completed_at is None
+
+    path = "/api/internal/jobs"
+    body = json.dumps({"job_id": job.id})
+    for _ in range(2):
+        callback = client.post(path, data=body, headers=qstash_headers(app, path, body))
+        assert callback.status_code == 200
+    assert [event for _, event, _ in publications] == ["door.status.changed"]
+    assert publications[0][2]["event"] == report.get_json()["event"]
+    assert BackgroundJob.query.filter_by(kind="left_open", completed_at=None).count() == 1
+    assert BackgroundJob.query.filter_by(kind="notification").count() == 1
 
 
 def test_superseded_device_update_keeps_history_without_publishing_stale_state(client, auth, app, monkeypatch):
@@ -282,6 +293,7 @@ def test_superseded_device_update_keeps_history_without_publishing_stale_state(c
     app.config.update(QSTASH_TOKEN="test-token", ABLY_API_KEY="name:secret")
     publications = []
     monkeypatch.setattr("app.services.background.send_job_message", lambda *args, **kwargs: None)
+    monkeypatch.setattr("app.services.background.send_job_batch", lambda signals: None)
     monkeypatch.setattr(
         "app.services.realtime.RealtimeService._publish",
         staticmethod(lambda _key, messages: publications.extend(messages)),
@@ -298,11 +310,50 @@ def test_superseded_device_update_keeps_history_without_publishing_stale_state(c
     sent = []
     monkeypatch.setattr(
         "app.services.notifications.notification_service.send_push",
-        lambda _device, _title, _body, data: sent.append((data["event_id"], data["status"])) or True,
+        lambda _device, _title, _body, data: sent.append((data["status_changed_at"], data["status"])) or True,
     )
     for notification in BackgroundJob.query.filter_by(kind="notification").all():
         assert process_job(notification.id) == "completed"
     assert [status for _, status in sorted(sent)] == ["opened", "closed"]
+
+
+def test_job_releases_lease_after_turso_rollback(client, auth, app, monkeypatch):
+    from app.services.background import create_job
+
+    job = create_job("notification", {}, key="worker-rollback", user_id=User.query.one().id)
+    job.lease_until = utcnow() + timedelta(minutes=1)
+    db.session.commit()
+    path = "/api/internal/jobs"
+    body = json.dumps({"job_id": job.id})
+    headers = qstash_headers(app, path, body)
+    busy = client.post(path, data=body, headers=headers)
+    assert busy.status_code == 503
+    assert busy.get_json()["error"]["code"] == "job_busy"
+    assert job.attempts == 0
+    job.lease_until = None
+    db.session.commit()
+
+    resets = []
+    session = db.session()
+
+    def invalidate():
+        resets.append(True)
+        session.rollback()  # Keep the in-memory SQLite connection available.
+
+    def aborted(*args):
+        raise ValueError("SQLITE_BUSY: interactive transaction was rolled back because the stream was idle")
+
+    monkeypatch.setattr(session, "invalidate", invalidate)
+    monkeypatch.setattr("app.services.notifications.notification_service.deliver_job", aborted)
+    assert client.post(path, data=body, headers=headers).status_code == 503
+    assert resets == [True]
+    assert job.lease_until is None
+    assert job.completed_at is None
+
+    monkeypatch.setattr("app.services.notifications.notification_service.deliver_job", lambda *args: None)
+    assert client.post(path, data=body, headers=headers).status_code == 200
+    assert job.attempts == 2
+    assert job.completed_at is not None
 
 
 def test_filtered_history_uses_local_boundaries_and_stable_cursor(client, auth, app):

@@ -22,6 +22,10 @@ logger = logging.getLogger(__name__)
 REMINDER_MINUTES = (0, 2, 5, 15, 30)
 
 
+class JobLeaseBusy(Exception):
+    """The job is already leased and this callback should be retried."""
+
+
 def enabled():
     return bool(current_app.config.get("QSTASH_TOKEN"))
 
@@ -49,36 +53,49 @@ def create_job(kind, payload, *, key, due_at=None, door_id=None, user_id=None):
     return BackgroundJob.query.filter_by(deduplication_key=key).one()
 
 
-def stage_device_update(door, previous_status, status_changed, transitions):
-    if not enabled() or not (
-        status_changed or any(transitions[key] for key in ("recovered", "firmware_changed", "update_completed"))
-    ):
-        return None
+def stage_job(kind, payload, *, door_id, user_id=None):
     job_id = uuid4().hex
     now = utcnow()
-    payload = {
-        "changed_at": isoformat(door.status_changed_at) if status_changed else None,
-        "previous_status": previous_status,
-        "recovered": transitions["recovered"],
-        "device_changed": transitions["firmware_changed"] or transitions["update_completed"],
-    }
     job = BackgroundJob(
-        id=job_id, deduplication_key=f"device-update:{job_id}", kind="device_update",
-        door_id=door.id, payload=encrypt_payload(payload), due_at=now, next_dispatch_at=now,
+        id=job_id, deduplication_key=f"{kind}:{job_id}", kind=kind,
+        door_id=door_id, user_id=user_id, payload=encrypt_payload(payload),
+        due_at=now, next_dispatch_at=now,
     )
     db.session.add(job)
     return job
 
 
-def kick_device_update(job):
-    if job is None:
+def stage_device_update(door, status_changed, transitions):
+    if not enabled() or not (
+        status_changed or any(transitions[key] for key in ("recovered", "firmware_changed", "update_completed"))
+    ):
+        return None
+    payload = {
+        "changed_at": isoformat(door.status_changed_at) if status_changed else None,
+        "notifications_staged": True,
+        "recovered": transitions["recovered"],
+        "device_changed": transitions["firmware_changed"] or transitions["update_completed"],
+    }
+    return stage_job("device_update", payload, door_id=door.id)
+
+
+def job_signal(job):
+    door_id = job.door_id if job.kind == "device_update" else None
+    return job.id, job.due_at, job.next_dispatch_at, door_id
+
+
+def kick_device_jobs(signals):
+    if not signals:
         return
-    job_id, door_id, created_at = job
     try:
-        # Maintenance also publishes this committed job if the fast handoff fails.
-        send_job_message(job_id, created_at, created_at, timeout=(0.5, 1.0), door_id=door_id)
-    except requests.RequestException:
-        logger.warning("Sensor update queued for maintenance recovery job_id=%s", job_id)
+        # Maintenance also publishes committed jobs if the fast handoff fails.
+        if len(signals) == 1:
+            job_id, due_at, next_dispatch_at, door_id = signals[0]
+            send_job_message(job_id, due_at, next_dispatch_at, timeout=(0.5, 1.0), door_id=door_id)
+        else:
+            send_job_batch(signals)
+    except (requests.RequestException, ValueError):
+        logger.warning("Sensor jobs queued for maintenance recovery count=%s", len(signals))
 
 
 def prepare_reminders(door):
@@ -116,11 +133,10 @@ def prepare_reminders(door):
             job.cancelled_at = utcnow()
 
 
-def send_job_message(job_id, due_at, next_dispatch_at, *, timeout, door_id=None):
+def job_message(job_id, due_at, next_dispatch_at, door_id):
     now = utcnow()
     destination = f"{current_app.config['PUBLIC_APP_URL']}/api/internal/jobs"
     headers = {
-        "Authorization": f"Bearer {current_app.config['QSTASH_TOKEN']}",
         "Content-Type": "application/json",
         "Upstash-Deduplication-Id": f"{job_id}-{int(as_utc(next_dispatch_at).timestamp())}",
         "Upstash-Retries": "6",
@@ -132,11 +148,33 @@ def send_job_message(job_id, due_at, next_dispatch_at, *, timeout, door_id=None)
     if door_id is not None:
         headers["Upstash-Flow-Control-Key"] = f"device-update-{door_id}"
         headers["Upstash-Flow-Control-Value"] = "parallelism=1"
+    return {"destination": destination, "body": json.dumps({"job_id": job_id}), "headers": headers}
+
+
+def send_job_message(job_id, due_at, next_dispatch_at, *, timeout, door_id=None):
+    message = job_message(job_id, due_at, next_dispatch_at, door_id)
     response = requests.post(
-        f"{current_app.config['QSTASH_URL']}/v2/publish/{destination}",
-        json={"job_id": job_id}, headers=headers, timeout=timeout,
+        f"{current_app.config['QSTASH_URL']}/v2/publish/{message['destination']}",
+        json={"job_id": job_id},
+        headers={**message["headers"], "Authorization": f"Bearer {current_app.config['QSTASH_TOKEN']}"},
+        timeout=timeout,
     )
     response.raise_for_status()
+
+
+def send_job_batch(signals):
+    response = requests.post(
+        f"{current_app.config['QSTASH_URL']}/v2/batch",
+        json=[job_message(*signal) for signal in signals],
+        headers={"Authorization": f"Bearer {current_app.config['QSTASH_TOKEN']}"},
+        timeout=(0.5, 1.0),
+    )
+    response.raise_for_status()
+    results = response.json()
+    if not isinstance(results, list) or len(results) != len(signals) or not all(
+        isinstance(result, dict) and result.get("messageId") for result in results
+    ):
+        raise ValueError("QStash did not confirm all device jobs")
 
 
 def publish_job(job):
@@ -166,7 +204,7 @@ def publish_job(job):
     return published
 
 
-def dispatch_pending(limit=20, door_id=None):
+def dispatch_pending(limit=20, door_id=None, kind=None):
     if not enabled():
         return 0
     now = utcnow()
@@ -178,6 +216,8 @@ def dispatch_pending(limit=20, door_id=None):
     )
     if door_id is not None:
         query = query.filter_by(door_id=door_id)
+    if kind is not None:
+        query = query.filter_by(kind=kind)
     jobs = query.order_by(BackgroundJob.next_dispatch_at, BackgroundJob.id).limit(limit).all()
     published = 0
     for job in jobs:
@@ -197,19 +237,24 @@ def process_job(job_id):
     if as_utc(job.due_at) > now:
         publish_job(job)
         return "rescheduled"
+    leased_until = now + timedelta(minutes=2)
     claimed = BackgroundJob.query.filter(
         BackgroundJob.id == job_id,
         BackgroundJob.completed_at.is_(None),
+        BackgroundJob.cancelled_at.is_(None),
         or_(BackgroundJob.lease_until.is_(None), BackgroundJob.lease_until <= now),
     ).update({
-        BackgroundJob.lease_until: now + timedelta(minutes=2),
+        BackgroundJob.lease_until: leased_until,
         BackgroundJob.attempts: BackgroundJob.attempts + 1,
     }, synchronize_session=False)
     db.session.commit()
     if not claimed:
-        raise RuntimeError("Job is already being processed")
-    db.session.refresh(job)
+        raise JobLeaseBusy()
+    leased_job = BackgroundJob.query.filter_by(
+        id=job_id, lease_until=leased_until, completed_at=None,
+    )
     try:
+        db.session.refresh(job)
         payload = decrypt_payload(job.payload)
         if job.kind == "left_open":
             deliver_reminder(job, payload)
@@ -225,18 +270,29 @@ def process_job(job_id):
             cleanup_expired_records()
         else:
             raise ValueError("Unsupported job type")
-        job.completed_at = utcnow()
-        job.lease_until = None
         # Clear sensitive contents promptly after the job finishes.
-        job.payload = encrypt_payload({})
+        leased_job.update({
+            BackgroundJob.completed_at: utcnow(),
+            BackgroundJob.lease_until: None,
+            BackgroundJob.payload: encrypt_payload({}),
+        }, synchronize_session=False)
         db.session.commit()
-    except Exception:
-        db.session.rollback()
-        job = db.session.get(BackgroundJob, job_id)
-        if job:
-            job.lease_until = None
-            job.next_dispatch_at = utcnow() + timedelta(minutes=5)
+    except Exception as error:
+        from app.services.device_health import is_aborted_turso_transaction
+
+        try:
+            if is_aborted_turso_transaction(error):
+                db.session().invalidate()
+            else:
+                db.session.rollback()
+            leased_job.update({
+                BackgroundJob.lease_until: None,
+                BackgroundJob.next_dispatch_at: utcnow() + timedelta(minutes=5),
+            }, synchronize_session=False)
             db.session.commit()
+        except Exception:
+            db.session().invalidate()
+            logger.exception("Could not release background job lease job_id=%s", job_id)
         raise
     return "completed"
 

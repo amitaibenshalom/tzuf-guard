@@ -5,7 +5,7 @@ from app.errors import ApiError
 from app.models import Door
 from app.security import hash_door_token
 from app.serializers import door_to_dict
-from app.services.background import enabled, kick_device_update, stage_device_update
+from app.services.background import enabled, job_signal, kick_device_jobs, stage_device_update
 from app.services.device_health import (
     commit_sensor_contact,
     publish_contact_transitions,
@@ -61,9 +61,9 @@ def device_heartbeat():
     def write():
         return record_heartbeat(token_hash, device_name, firmware_version)
 
-    payload, job, door, transitions = commit_sensor_contact(write)
+    payload, signals, door, transitions = commit_sensor_contact(write)
     if enabled():
-        kick_device_update(job)
+        kick_device_jobs(signals)
     else:
         publish_contact_transitions(door, transitions)
     return jsonify(payload)
@@ -80,8 +80,9 @@ def record_heartbeat(token_hash, device_name, firmware_version):
         firmware_version=firmware_version,
         heartbeat=True,
     )
-    job = stage_device_update(door, None, False, transitions)
-    signal = (job.id, job.door_id, job.due_at) if job is not None else None
+    job = stage_device_update(door, False, transitions)
+    jobs = [job] if job is not None else []
+    signals = [job_signal(job) for job in jobs]
     update_requested = bool(
         door.firmware_update_requested_at
         and door.firmware_update_target_version
@@ -89,7 +90,7 @@ def record_heartbeat(token_hash, device_name, firmware_version):
             door.firmware_update_target_version
         )
     )
-    flush_sensor_contact(door, job=job)
+    flush_sensor_contact(door, jobs=jobs)
     payload = {
         "door": door_to_dict(door),
         "firmware_update_requested": update_requested,
@@ -98,4 +99,4 @@ def record_heartbeat(token_hash, device_name, firmware_version):
         ),
         "next_heartbeat_seconds": current_app.config["DEVICE_HEARTBEAT_INTERVAL_SECONDS"],
     }
-    return payload, signal, door, transitions
+    return payload, signals, door, transitions
