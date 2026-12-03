@@ -88,10 +88,11 @@ export function formatElapsed(totalSeconds) {
     return `${seconds}s`;
 }
 
-export function durationText(status, startedAt) {
+export function durationText(status, startedAt, elapsedOnly = false) {
     const started = new Date(startedAt).getTime();
     if (!Number.isFinite(started)) return "Duration starts with the next change";
-    return `${statusMeta(status).label} for ${formatElapsed((Date.now() - started) / 1000)}`;
+    const elapsed = formatElapsed((Date.now() - started) / 1000);
+    return elapsedOnly ? elapsed : `${statusMeta(status).label} for ${elapsed}`;
 }
 
 export function statusStartedText(status, startedAt, now = Date.now()) {
@@ -142,7 +143,7 @@ export function setDurationCounter(element, status, startedAt) {
 
 export function updateDurationCounters() {
     $$('[data-duration-started-at]').forEach(element => {
-        element.textContent = durationText(element.dataset.durationStatus, element.dataset.durationStartedAt);
+        element.textContent = durationText(element.dataset.durationStatus, element.dataset.durationStartedAt, element.hasAttribute("data-elapsed-only"));
     });
     $$('[data-state-started-at]').forEach(element => {
         element.textContent = statusStartedText(element.dataset.stateStatus, element.dataset.stateStartedAt);
@@ -152,7 +153,7 @@ export function updateDurationCounters() {
     });
 }
 
-export function durationMarkup(door) {
+export function durationMarkup(door, { elapsedOnly = false } = {}) {
     if (!door.last_seen_at) return "";
     if (!door.is_online) {
         const lastKnown = door.last_status === "opened" ? "Open" : door.last_status === "closed" ? "Closed" : "Unknown";
@@ -161,7 +162,8 @@ export function durationMarkup(door) {
     if (!["opened", "closed"].includes(door.last_status)) return "";
     if (!door.status_changed_at) return '<span class="state-duration">Duration starts with the next change</span>';
     const startedAt = escapeHtml(door.status_changed_at);
-    return `<span class="state-timing"><span class="state-duration" data-duration-status="${door.last_status}" data-duration-started-at="${startedAt}">${escapeHtml(durationText(door.last_status, door.status_changed_at))}</span><span class="state-started-at" data-state-status="${door.last_status}" data-state-started-at="${startedAt}">${escapeHtml(statusStartedText(door.last_status, door.status_changed_at))}</span></span>`;
+    const duration = `<span class="state-duration" data-duration-status="${door.last_status}" data-duration-started-at="${startedAt}"${elapsedOnly ? " data-elapsed-only" : ""}>${escapeHtml(durationText(door.last_status, door.status_changed_at, elapsedOnly))}</span>`;
+    return `<span class="state-timing">${elapsedOnly ? `<span class="state-elapsed"><span>for</span> ${duration}</span>` : duration}<span class="state-started-at" data-state-status="${door.last_status}" data-state-started-at="${startedAt}">${escapeHtml(statusStartedText(door.last_status, door.status_changed_at))}</span></span>`;
 }
 
 export function formatDate(value) {

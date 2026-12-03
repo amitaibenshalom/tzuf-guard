@@ -27,6 +27,7 @@ const state = {
 };
 
 const doorGrid = $("#door-grid");
+const doorSummary = $("#summary");
 const doorLoading = $("#door-loading");
 const emptyState = $("#empty-state");
 const doorError = $("#door-error");
@@ -57,18 +58,40 @@ function closeDialog(dialog) {
 }
 
 function renderSummary() {
+    const count = state.doors.length;
+    doorSummary.classList.toggle("hidden", count === 0);
+    if (count === 0) {
+        doorSummary.replaceChildren();
+        return;
+    }
     const opened = state.doors.filter(door => door.is_online && door.last_status === "opened").length;
     const closed = state.doors.filter(door => door.is_online && door.last_status === "closed").length;
     const offline = state.doors.filter(door => door.last_seen_at && !door.is_online).length;
     const waiting = state.doors.filter(door => !door.last_seen_at).length;
-    $("#summary").innerHTML = `
-        <div class="door-overview__total"><span>Monitored entrances</span><strong>${state.doors.length}</strong></div>
-        <div class="door-overview__states${waiting ? " door-overview__states--waiting" : ""}">
-            <div><i class="state-dot state-dot--open"></i><strong>${opened}</strong><span>Open now</span></div>
-            <div><i class="state-dot state-dot--closed"></i><strong>${closed}</strong><span>Closed now</span></div>
-            <div><i class="state-dot state-dot--offline"></i><strong>${offline}</strong><span>Offline</span></div>
-            ${waiting ? `<div><i class="state-dot state-dot--waiting"></i><strong>${waiting}</strong><span>Waiting</span></div>` : ""}
-        </div>`;
+    let title = "Waiting for a sensor";
+    let tone = "waiting";
+    let symbol = "clock";
+    if (opened > 0) {
+        title = `${opened} ${opened === 1 ? "door is" : "doors are"} open`;
+        tone = "open";
+        symbol = "alert-circle";
+    } else if (offline > 0) {
+        title = `${offline} ${offline === 1 ? "sensor is" : "sensors are"} offline`;
+        tone = "offline";
+        symbol = "offline";
+    } else if (waiting > 0) {
+        title = `${waiting} ${waiting === 1 ? "sensor is" : "sensors are"} waiting for first report`;
+    } else if (closed === count) {
+        title = count === 1 ? "Your door is closed" : "All doors are closed";
+        tone = "closed";
+        symbol = "check-circle";
+    }
+    const details = [`${count} ${count === 1 ? "door" : "doors"} monitored`];
+    if (opened && offline) details.push(`${offline} offline`);
+    if ((opened || offline) && waiting) details.push(`${waiting} waiting`);
+    doorSummary.innerHTML = `
+        <span class="door-overview__icon door-overview__icon--${tone}">${icon(symbol)}</span>
+        <div><strong>${title}</strong><p>${details.join(" · ")}</p></div>`;
 }
 
 function renderDoors() {
@@ -83,24 +106,28 @@ function renderDoors() {
     doorGrid.innerHTML = state.doors.map(door => {
         const hasReported = Boolean(door.last_seen_at);
         const status = statusMeta(door.last_status, door.is_online, hasReported);
-        const location = door.location ? `${icon("pin")}${escapeHtml(door.location)}` : "No location set";
-        const sensorLabel = !hasReported ? "Waiting for first report" : door.is_online ? "Sensor online" : `Last seen ${escapeHtml(relativeTime(door.last_seen_at))}`;
-        const sharedBadge = door.access_role === "member"
-            ? `<span class="door-shared-badge">${icon("users")}Shared with you</span>`
-            : door.member_count > 0 ? `<span class="door-shared-badge">${icon("users")}Shared</span>` : "";
-        const pinnedBadge = door.is_pinned ? `<span class="door-pin">${icon("pin")}Pinned</span>` : "";
-        const actions = door.access_role === "owner" ? `<button class="icon-button" data-action="edit" type="button" aria-label="Edit ${escapeHtml(door.name)}" title="Edit">${icon("edit")}</button>
-                <button class="icon-button icon-button--danger" data-action="delete" type="button" aria-label="Delete ${escapeHtml(door.name)}" title="Delete">${icon("trash")}</button>` : "";
-        return `<article class="door-card" data-door-id="${door.id}">
-            <button class="door-card__main" type="button" data-action="view" aria-label="View ${escapeHtml(door.name)} details">
-                <div class="door-card__top"><span class="status-pill ${status.className}">${status.label}</span><span class="door-card__top-meta">${durationMarkup(door)}</span></div>
-                <h2>${escapeHtml(door.name)}</h2><p class="door-location">${location} ${pinnedBadge} ${sharedBadge}</p>
-                <p class="door-seen">${icon(!hasReported ? "clock" : door.is_online ? "wifi" : "offline")}<span>${sensorLabel}</span></p>
-                <span class="door-arrow">${icon("chevron")}</span>
-            </button>
-            <div class="door-card__actions">
-                ${actions}
+        const name = escapeHtml(door.name);
+        const location = escapeHtml(door.location || "No location");
+        const isShared = door.access_role === "member" || door.member_count > 0;
+        const sharedLabel = door.access_role === "member" ? "Shared with you" : "Shared";
+        const lastSeen = hasReported && !door.is_online
+            ? `<p class="door-card__last-seen" data-relative-time="${escapeHtml(door.last_seen_at)}">${escapeHtml(`Last seen ${relativeTime(door.last_seen_at)}`)}</p>`
+            : "";
+        return `<article class="door-card" data-status="${status.className}" data-door-id="${door.id}">
+            <div class="door-card__identity">
+                <span class="door-card__icon">${icon("enter")}</span>
+                <div class="door-card__copy">
+                    <h2><button class="door-card__open" type="button" data-action="view"><span>${name}</span></button></h2>
+                    <p class="door-location">${icon("pin")}<span>${location}</span></p>
+                </div>
+                <div class="door-card__meta">
+                    ${isShared ? `<span role="img" aria-label="${sharedLabel}" title="${sharedLabel}">${icon("users")}</span>` : ""}
+                    ${door.is_pinned ? `<span role="img" aria-label="Pinned" title="Pinned">${icon("pushpin")}</span>` : ""}
+                    <span class="door-card__chevron">${icon("chevron")}</span>
+                </div>
             </div>
+            <div class="door-card__state"><span class="status-pill ${status.className}">${status.label}</span>${durationMarkup(door, { elapsedOnly: true })}</div>
+            ${lastSeen}
         </article>`;
     }).join("");
     updateDurationCounters();
@@ -762,8 +789,6 @@ function bindEvents() {
         const door = findDoor(card.dataset.doorId);
         if (!door) return;
         if (actionButton.dataset.action === "view") openDoorDetail(door);
-        if (actionButton.dataset.action === "edit") openDoorForm(door);
-        if (actionButton.dataset.action === "delete") confirmDelete(door);
     });
 
     $("#detail-edit").addEventListener("click", () => {
