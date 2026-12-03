@@ -149,11 +149,11 @@ export function updateDurationCounters() {
         element.textContent = statusStartedText(element.dataset.stateStatus, element.dataset.stateStartedAt);
     });
     $$('[data-relative-time]').forEach(element => {
-        element.textContent = `Last seen ${relativeTime(element.dataset.relativeTime)}`;
+        element.textContent = relativeTime(element.dataset.relativeTime);
     });
 }
 
-export function durationMarkup(door, { elapsedOnly = false } = {}) {
+export function durationMarkup(door, { expanded = false } = {}) {
     if (!door.last_seen_at) return "";
     if (!door.is_online) {
         const lastKnown = door.last_status === "opened" ? "Open" : door.last_status === "closed" ? "Closed" : "Unknown";
@@ -162,8 +162,45 @@ export function durationMarkup(door, { elapsedOnly = false } = {}) {
     if (!["opened", "closed"].includes(door.last_status)) return "";
     if (!door.status_changed_at) return '<span class="state-duration">Duration starts with the next change</span>';
     const startedAt = escapeHtml(door.status_changed_at);
-    const duration = `<span class="state-duration" data-duration-status="${door.last_status}" data-duration-started-at="${startedAt}"${elapsedOnly ? " data-elapsed-only" : ""}>${escapeHtml(durationText(door.last_status, door.status_changed_at, elapsedOnly))}</span>`;
-    return `<span class="state-timing">${elapsedOnly ? `<span class="state-elapsed"><span>for</span> ${duration}</span>` : duration}<span class="state-started-at" data-state-status="${door.last_status}" data-state-started-at="${startedAt}">${escapeHtml(statusStartedText(door.last_status, door.status_changed_at))}</span></span>`;
+    const duration = `<span class="state-duration" data-duration-status="${door.last_status}" data-duration-started-at="${startedAt}" data-elapsed-only>${escapeHtml(durationText(door.last_status, door.status_changed_at, true))}</span>`;
+    const timing = expanded
+        ? `${duration}<span class="sensor-status__caption">in this state</span>`
+        : `<span class="state-elapsed"><span>for</span> ${duration}</span>`;
+    return `<span class="state-timing">${timing}<span class="state-started-at" data-state-status="${door.last_status}" data-state-started-at="${startedAt}">${escapeHtml(statusStartedText(door.last_status, door.status_changed_at))}</span></span>`;
+}
+
+export function renderSensorStatus(card, door) {
+    const hasReported = Boolean(door?.last_seen_at);
+    const status = statusMeta(door?.last_status, door?.is_online, hasReported);
+    const stateIcon = {
+        "status--opened": "lock-open",
+        "status--closed": "lock",
+        "status--offline": "offline",
+        "status--unknown": "clock",
+    };
+    const pill = $("[data-sensor-state]", card);
+    const label = door ? status.label : "Demo unavailable";
+    card.dataset.status = status.className;
+    pill.className = `status-pill ${status.className}`;
+    if (pill.textContent !== label) pill.textContent = label;
+    $(".sensor-status__icon use", card).setAttribute("href", `#icon-${stateIcon[status.className]}`);
+
+    let reading;
+    if (!door) {
+        reading = '<p class="sensor-status__caption">The live demo is currently unavailable.</p>';
+    } else if (!hasReported) {
+        reading = '<p class="sensor-status__caption">The status will appear when the sensor connects.</p>';
+    } else if (!door.is_online) {
+        const lastKnown = door.last_status ? statusMeta(door.last_status).label : "Unknown";
+        reading = `<p class="state-duration" data-relative-time="${escapeHtml(door.last_seen_at)}">${escapeHtml(relativeTime(door.last_seen_at))}</p>
+            <p class="sensor-status__caption">last sensor contact</p>
+            <p class="state-started-at">Last known state: ${lastKnown}</p>`;
+    } else if (!door.status_changed_at || status.className === "status--unknown") {
+        reading = '<p class="sensor-status__caption">The timer will start with the next state change.</p>';
+    } else {
+        reading = durationMarkup(door, { expanded: true });
+    }
+    $("[data-sensor-reading]", card).innerHTML = reading;
 }
 
 export function formatDate(value) {

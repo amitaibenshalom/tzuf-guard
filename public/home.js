@@ -1,6 +1,6 @@
-import { $, api, clearSession, durationMarkup, escapeHtml, hasSession, relativeTime, updateDurationCounters } from "/common.js";
+import { $, api, clearSession, hasSession, renderSensorStatus, updateDurationCounters } from "/common.js";
 
-const publicDemo = $("#public-demo");
+const demoStatus = $("#demo-door-status");
 const PUBLIC_DEMO_EVENT = "demo.status.changed";
 const DEMO_CLIENT_STORAGE_KEY = "tzufguard_demo_client_id";
 let realtime = null;
@@ -33,48 +33,14 @@ function durationStartedAt(duration) {
     return new Date(Date.now() - Math.max(0, Number(duration)) * 1000).toISOString();
 }
 
-function demoTimingMarkup(payload, online) {
-    const status = ["opened", "closed"].includes(payload.status) ? payload.status : null;
-    const lastSeenAt = durationStartedAt(payload.last_seen_seconds);
-    if (!online) {
-        const lastKnown = status === "opened" ? "Open" : status === "closed" ? "Closed" : "Unknown";
-        const timestamp = escapeHtml(lastSeenAt || "");
-        return `<span class="state-timing"><span class="state-duration">Last known: ${lastKnown}</span><span class="state-started-at" data-relative-time="${timestamp}">Last seen ${escapeHtml(relativeTime(lastSeenAt))}</span></span>`;
-    }
-    return durationMarkup({
-        last_seen_at: lastSeenAt,
-        is_online: true,
-        last_status: status,
-        status_changed_at: durationStartedAt(payload.duration_seconds),
-    });
-}
-
 function renderPublicDemo(payload) {
-    const available = payload?.available === true;
-    const status = available ? payload.status : null;
-    const detail = $("#demo-door-detail");
-    publicDemo.classList.remove("is-loading", "is-open", "is-closed", "is-offline", "is-unavailable");
     $("#demo-door-label").textContent = payload?.label || "Amitai's door";
-
-    if (available && payload.online === false && payload.last_seen_seconds !== null && payload.last_seen_seconds !== undefined) {
-        publicDemo.classList.add("is-offline");
-        $("#demo-door-status").textContent = "Offline";
-        detail.innerHTML = demoTimingMarkup(payload, false);
-        return;
-    }
-
-    if (payload?.last_seen_seconds !== null && payload?.last_seen_seconds !== undefined && ["opened", "closed"].includes(status)) {
-        publicDemo.classList.add(status === "opened" ? "is-open" : "is-closed");
-        $("#demo-door-status").textContent = status === "opened" ? "Open" : "Closed";
-        detail.innerHTML = demoTimingMarkup(payload, true);
-        return;
-    }
-
-    publicDemo.classList.add("is-unavailable");
-    $("#demo-door-status").textContent = available ? "Waiting" : "Coming online";
-    delete detail.dataset.durationStatus;
-    delete detail.dataset.durationStartedAt;
-    detail.textContent = available ? "Waiting for the sensor's first report" : "The live sensor demo is being configured";
+    renderSensorStatus(demoStatus, payload?.available === true ? {
+        last_seen_at: durationStartedAt(payload.last_seen_seconds),
+        is_online: payload.online !== false,
+        last_status: payload.status,
+        status_changed_at: durationStartedAt(payload.duration_seconds),
+    } : null);
 }
 
 async function loadPublicDemo() {

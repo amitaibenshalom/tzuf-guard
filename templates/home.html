@@ -1,3 +1,4 @@
+{% from "_sensor_status.html" import sensor_status %}
 <!doctype html>
 <html lang="en">
 <head>
@@ -39,16 +40,10 @@
                 </div>
             </div>
 
-            <aside id="public-demo" class="live-demo is-loading" aria-label="Live door sensor demonstration" aria-live="polite">
-                <div class="live-demo__top"><span>Live from TzufGuard</span><span class="live-demo__signal"><i></i>Real sensor</span></div>
-                <div class="live-demo__body">
-                    <div class="live-demo__door" aria-hidden="true"><svg><use href="#icon-logo"/></svg></div>
-                    <div class="live-demo__copy">
-                        <p id="demo-door-label">Amitai's door</p>
-                        <strong id="demo-door-status">Connecting…</strong>
-                        <span id="demo-door-detail">Reading the current door status</span>
-                    </div>
-                </div>
+            <aside id="public-demo" class="live-demo" aria-labelledby="demo-door-label">
+                <p class="live-demo__label">Live demo</p>
+                <h2 id="demo-door-label">Amitai's door</h2>
+                {{ sensor_status("demo-door-status") }}
             </aside>
         </section>
     </div>

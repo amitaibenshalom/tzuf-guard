@@ -1,6 +1,6 @@
 import {
     $, $$, api, clearSession, durationMarkup, errorMessage, escapeHtml, formatDate,
-    hasSession, icon, relativeTime, setBusy, statusMeta, updateDurationCounters,
+    hasSession, icon, relativeTime, renderSensorStatus, setBusy, statusMeta, updateDurationCounters,
 } from "/common.js";
 import { historyRange, eventInRange } from "/history.js";
 
@@ -114,7 +114,7 @@ function renderDoors() {
         const isShared = door.access_role === "member" || door.member_count > 0;
         const sharedLabel = door.access_role === "member" ? "Shared with you" : "Shared";
         const lastSeen = hasReported && !door.is_online
-            ? `<p class="door-card__last-seen" data-relative-time="${escapeHtml(door.last_seen_at)}">${escapeHtml(`Last seen ${relativeTime(door.last_seen_at)}`)}</p>`
+            ? `<p class="door-card__last-seen">Last seen <span data-relative-time="${escapeHtml(door.last_seen_at)}">${escapeHtml(relativeTime(door.last_seen_at))}</span></p>`
             : "";
         return `<article class="door-card" data-status="${status.className}" data-door-id="${door.id}">
             <div class="door-card__identity">
@@ -129,7 +129,7 @@ function renderDoors() {
                     <span class="door-card__chevron">${icon("chevron")}</span>
                 </div>
             </div>
-            <div class="door-card__state"><span class="status-pill ${status.className}">${status.label}</span>${durationMarkup(door, { elapsedOnly: true })}</div>
+            <div class="door-card__state"><span class="status-pill ${status.className}">${status.label}</span>${durationMarkup(door)}</div>
             ${lastSeen}
         </article>`;
     }).join("");
@@ -248,18 +248,22 @@ async function saveDoor(event) {
 }
 
 function renderDetailStatus(door) {
-    const hasReported = Boolean(door.last_seen_at);
-    const status = statusMeta(door.last_status, door.is_online, hasReported);
-    const reportLabel = !hasReported ? "Waiting for the first sensor report" : `${door.is_online ? "Last report" : "Last sensor contact"}: ${escapeHtml(formatDate(door.last_seen_at))}`;
-    $("#detail-status").innerHTML = `<div><span class="status-pill ${status.className}">${status.label}</span>${durationMarkup(door)}<p>${reportLabel}</p></div><div><strong>${escapeHtml(door.device_name || "Sensor not connected")}</strong></div>`;
-    const offlineAlert = $("#detail-offline-alert");
-    const isOffline = hasReported && !door.is_online;
-    offlineAlert.classList.toggle("hidden", !isOffline);
-    offlineAlert.innerHTML = isOffline ? `${icon("offline")}<div><strong>Sensor offline</strong><span>Check its power cable and Wi-Fi connection.</span></div>` : "";
+    renderSensorStatus($("#detail-status"), door);
+    $("#detail-offline-alert").classList.toggle("hidden", !door.last_seen_at || door.is_online);
+    $("#detail-sensor").classList.toggle("hidden", !door.device_name && !door.last_seen_at);
+    const sensorName = $("#detail-sensor-name");
+    sensorName.textContent = door.device_name || "";
+    sensorName.classList.toggle("hidden", !door.device_name);
+    const lastReport = $("#detail-last-report");
+    lastReport.classList.toggle("hidden", !door.last_seen_at);
+    if (door.last_seen_at) {
+        lastReport.dateTime = door.last_seen_at;
+        lastReport.textContent = `Last report · ${formatDate(door.last_seen_at)}`;
+    }
     $("#detail-firmware-version").textContent = door.firmware_version ? `Version ${door.firmware_version}` : "Version will appear after the next heartbeat";
     const queue = $("#detail-firmware-queue");
     queue.classList.toggle("hidden", !door.firmware_update_requested_at);
-    queue.textContent = door.firmware_update_requested_at ? `Version ${door.firmware_update_target_version} queued` : "";
+    $("#detail-firmware-target").textContent = door.firmware_update_requested_at ? `Version ${door.firmware_update_target_version} queued` : "";
     const isOwner = door.access_role === "owner";
     $("#detail-share").classList.toggle("hidden", !isOwner);
     $("#detail-leave").classList.toggle("hidden", isOwner);
@@ -304,10 +308,14 @@ function renderHistory() {
     if (!state.events.length) {
         list.innerHTML = '<div class="history-empty">No activity in this date range.</div>';
     } else {
-        list.innerHTML = state.events.map(event => {
-            const status = statusMeta(event.status);
-            return `<div class="history-item ${status.className}"><span class="history-dot"></span><strong>Door ${status.label.toLowerCase()}</strong><time datetime="${escapeHtml(event.received_at)}">${escapeHtml(formatDate(event.received_at))}</time></div>`;
-        }).join("");
+        list.innerHTML = `<ol class="history-timeline" role="list">${state.events.map(event => {
+            const opened = event.status === "opened";
+            return `<li class="history-item${opened ? " history-item--opened" : ""}">
+                <span class="history-dot" aria-hidden="true"></span>
+                <div><strong>Door ${opened ? "opened" : "closed"}</strong><time datetime="${escapeHtml(event.received_at)}">${escapeHtml(formatDate(event.received_at))}</time></div>
+                ${icon(opened ? "lock-open" : "lock")}
+            </li>`;
+        }).join("")}</ol>`;
     }
     $("#load-more-events").classList.toggle("hidden", !state.hasMoreEvents);
 }
@@ -337,7 +345,7 @@ async function loadHistory(append = false) {
         renderHistory();
     } catch (error) {
         if (requestId !== state.historyRequest || state.activeDoor?.id !== doorId) return;
-        if (append) toast(errorMessage(error));
+        if (append) toast(errorMessage(error), detailDialog);
         else $("#history-list").innerHTML = `<div class="history-empty">${escapeHtml(errorMessage(error))}</div>`;
     } finally {
         if (requestId === state.historyRequest) button.disabled = false;
@@ -349,7 +357,7 @@ async function applyHistoryFilter() {
         state.historyRange = historyRange($("#history-preset").value, $("#history-from").value, $("#history-through").value);
         await loadHistory();
     } catch (error) {
-        toast(error.message);
+        toast(error.message, detailDialog);
     }
 }
 
@@ -360,9 +368,10 @@ async function openDoorDetail(door) {
     $("#history-preset").value = "all";
     $("#history-custom-range").classList.add("hidden");
     $("#detail-name").textContent = door.name;
-    $("#detail-location").textContent = door.location || "No location set";
+    $("#detail-location").textContent = door.location || "No location";
     renderDetailStatus(door);
     openDialog(detailDialog);
+    $(".door-detail__content", detailDialog).scrollTop = 0;
     await Promise.all([refreshActiveDoor(false), loadHistory()]);
 }
 
@@ -378,7 +387,7 @@ async function refreshActiveDoor(refreshHistory = true) {
         if (state.activeDoor?.id !== doorId) return;
         state.activeDoor = door;
         $("#detail-name").textContent = door.name;
-        $("#detail-location").textContent = door.location || "No location set";
+        $("#detail-location").textContent = door.location || "No location";
         renderDetailStatus(door);
         if (refreshHistory) await loadHistory();
     } catch (error) {

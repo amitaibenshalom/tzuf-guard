@@ -1,0 +1,11 @@
+{% macro sensor_status(id, initial_label="Connecting…") %}
+<div id="{{ id }}" class="sensor-status" data-status="status--unknown">
+    <div class="sensor-status__top">
+        <span class="status-pill status--unknown" data-sensor-state role="status">{{ initial_label }}</span>
+        <span class="sensor-status__icon" aria-hidden="true"><svg><use href="#icon-clock"/></svg></span>
+    </div>
+    <div class="sensor-status__reading" data-sensor-reading>
+        <p class="sensor-status__caption">Reading the current door status</p>
+    </div>
+</div>
+{% endmacro %}

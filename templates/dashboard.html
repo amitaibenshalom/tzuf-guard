@@ -1,3 +1,4 @@
+{% from "_sensor_status.html" import sensor_status %}
 <!doctype html>
 <html lang="en">
 <head>
@@ -96,7 +97,82 @@
         </div>
     </dialog>
 
-    <dialog id="door-detail-dialog" class="modal modal--wide"><div class="modal-card"><div class="modal-head"><div><p class="eyebrow">Door details</p><h2 id="detail-name"></h2><p id="detail-location" class="detail-location"></p></div><div class="modal-actions"><button id="detail-share" class="icon-button" type="button" aria-label="Manage sharing" title="Share door"><svg><use href="#icon-users"/></svg></button><button id="detail-leave" class="icon-button icon-button--danger hidden" type="button" aria-label="Leave shared door" title="Leave shared door"><svg><use href="#icon-logout"/></svg></button><button id="detail-edit" class="icon-button" type="button" aria-label="Edit door" title="Edit"><svg><use href="#icon-edit"/></svg></button><button id="detail-delete" class="icon-button icon-button--danger" type="button" aria-label="Delete door" title="Delete"><svg><use href="#icon-trash"/></svg></button><button class="icon-button" data-close type="button" aria-label="Close"><svg><use href="#icon-close"/></svg></button></div></div><div id="detail-status" class="detail-status"></div><div id="detail-offline-alert" class="sensor-offline-alert hidden"></div><section class="your-preferences"><div><h3>Your preferences</h3><p>These settings affect only your account.</p></div><label class="web-preference"><span><strong>Pin to top</strong><small>Keep this door at the top of your list</small></span><input id="detail-pin" type="checkbox" aria-label="Pin this door to the top"></label></section><section id="detail-firmware-panel" class="firmware-panel"><div class="firmware-panel__identity"><span class="firmware-panel__icon"><svg><use href="#icon-chip"/></svg></span><div><strong>Sensor firmware</strong><p id="detail-firmware-version"></p><span id="detail-firmware-queue" class="firmware-queue hidden"></span></div></div><button id="firmware-update-button" class="button button--quiet button--small" type="button"><svg><use href="#icon-download"/></svg><span>Check for update</span></button></section><div class="history-head"><div><h3>Activity history</h3><p>Recorded door state changes, newest first.</p></div><button id="regenerate-token" class="icon-button" type="button" aria-label="Generate a new setup phrase" title="New setup phrase"><svg><use href="#icon-key"/></svg></button></div><div class="history-filters"><label>Show<select id="history-preset"><option value="all">All activity</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="week">Last 7 days</option><option value="month">Last 30 days</option><option value="custom">Custom range</option></select></label><div id="history-custom-range" class="history-custom-range hidden"><label>From<input id="history-from" type="date"></label><label>Through<input id="history-through" type="date"></label><button id="history-apply" type="button" class="button button--quiet button--small">Apply</button></div></div><div id="history-list" class="history-list"></div><button id="load-more-events" class="button button--quiet hidden" type="button">Load more</button></div></dialog>
+    <dialog id="door-detail-dialog" class="modal modal--wide" aria-labelledby="detail-name">
+        <div class="modal-card door-detail">
+            <header class="door-detail__toolbar">
+                <button class="icon-button" data-close type="button" aria-label="Back to doors" title="Back to doors" autofocus><svg aria-hidden="true"><use href="#icon-back"/></svg></button>
+                <div class="modal-actions">
+                    <button id="detail-share" class="icon-button" type="button" aria-label="Manage sharing" title="Share door"><svg aria-hidden="true"><use href="#icon-users"/></svg></button>
+                    <button id="detail-leave" class="icon-button icon-button--danger hidden" type="button" aria-label="Leave shared door" title="Leave shared door"><svg aria-hidden="true"><use href="#icon-logout"/></svg></button>
+                    <button id="detail-edit" class="icon-button" type="button" aria-label="Edit door" title="Edit"><svg aria-hidden="true"><use href="#icon-edit"/></svg></button>
+                    <button id="detail-delete" class="icon-button icon-button--danger" type="button" aria-label="Delete door" title="Delete"><svg aria-hidden="true"><use href="#icon-trash"/></svg></button>
+                </div>
+            </header>
+            <div class="door-detail__content">
+                <div class="door-detail__title">
+                    <h2 id="detail-name"></h2>
+                    <p class="detail-location"><svg aria-hidden="true"><use href="#icon-pin"/></svg><span id="detail-location"></span></p>
+                </div>
+
+                {{ sensor_status("detail-status") }}
+                <div id="detail-offline-alert" class="sensor-offline-alert hidden">
+                    <svg aria-hidden="true"><use href="#icon-offline"/></svg>
+                    <div><strong>Sensor offline</strong><span>Check its power cable and Wi-Fi connection.</span></div>
+                </div>
+
+                <div id="detail-sensor" class="detail-sensor hidden">
+                    <svg aria-hidden="true"><use href="#icon-chip"/></svg>
+                    <div><span>Sensor</span><strong id="detail-sensor-name"></strong><time id="detail-last-report" class="hidden"></time></div>
+                </div>
+
+                <section id="detail-firmware-panel" class="firmware-panel" aria-labelledby="detail-firmware-title">
+                    <div class="firmware-panel__identity">
+                        <span class="detail-panel-icon"><svg aria-hidden="true"><use href="#icon-chip"/></svg></span>
+                        <div><h3 id="detail-firmware-title">Sensor firmware</h3><p id="detail-firmware-version"></p></div>
+                    </div>
+                    <div id="detail-firmware-queue" class="firmware-queue hidden">
+                        <svg aria-hidden="true"><use href="#icon-clock"/></svg><span id="detail-firmware-target"></span>
+                    </div>
+                    <button id="firmware-update-button" class="button button--quiet button--full" type="button"><svg aria-hidden="true"><use href="#icon-download"/></svg><span>Check for update</span></button>
+                </section>
+
+                <section class="your-preferences" aria-labelledby="detail-preferences-title">
+                    <h3 id="detail-preferences-title">Your preferences</h3>
+                    <label class="web-preference">
+                        <span class="detail-panel-icon"><svg aria-hidden="true"><use href="#icon-pushpin"/></svg></span>
+                        <span><strong>Pin to top</strong><small>Keep this door above the rest</small></span>
+                        <input id="detail-pin" type="checkbox" role="switch" aria-label="Pin this door to the top">
+                    </label>
+                </section>
+
+                <section class="door-history" aria-labelledby="detail-history-title">
+                    <div class="history-head">
+                        <h3 id="detail-history-title">Recent activity</h3>
+                        <button id="regenerate-token" class="icon-button" type="button" aria-label="Generate a new setup phrase" title="New setup phrase"><svg aria-hidden="true"><use href="#icon-key"/></svg></button>
+                    </div>
+                    <div class="history-filters">
+                        <label>Date range
+                            <select id="history-preset">
+                                <option value="all">All activity</option>
+                                <option value="today">Today</option>
+                                <option value="yesterday">Yesterday</option>
+                                <option value="week">Last 7 days</option>
+                                <option value="month">Last 30 days</option>
+                                <option value="custom">Custom range</option>
+                            </select>
+                        </label>
+                        <div id="history-custom-range" class="history-custom-range hidden">
+                            <label>From<input id="history-from" type="date"></label>
+                            <label>Through<input id="history-through" type="date"></label>
+                            <button id="history-apply" type="button" class="button button--quiet button--small">Apply</button>
+                        </div>
+                    </div>
+                    <div id="history-list" class="history-list"></div>
+                    <button id="load-more-events" class="button button--quiet button--full hidden" type="button"><svg aria-hidden="true"><use href="#icon-clock"/></svg>Load older activity</button>
+                </section>
+            </div>
+        </div>
+    </dialog>
 
     <dialog id="sharing-dialog" class="modal modal--narrow"><div class="modal-card"><div class="modal-head"><div><p class="eyebrow">Door access</p><h2>Share <span id="sharing-door-name"></span></h2><p class="detail-location">Members can view status and history. Only you can edit or remove this door.</p></div><button class="icon-button" data-close type="button" aria-label="Close"><svg><use href="#icon-close"/></svg></button></div><form id="sharing-form" class="sharing-form"><label>Invite by email<input name="email" type="email" autocomplete="email" required placeholder="name@example.com"></label><p class="form-error" data-form-error></p><button class="button button--forest button--full" type="submit"><svg><use href="#icon-plus"/></svg> Send invitation</button></form><div id="invite-link-fallback" class="invite-link-fallback hidden"><p id="invite-link-message">You can also share this private invitation link directly.</p><div class="invite-link-row"><div id="invite-link-value" class="invite-link-value"></div><button id="copy-invite-link" class="icon-button" type="button" aria-label="Copy invitation link"><svg><use href="#icon-copy"/></svg></button></div><button id="share-invite-link" class="button button--quiet button--small invite-link-share" type="button"><svg><use href="#icon-share"/></svg> Share link</button></div><section class="sharing-section"><h3>People with access</h3><div id="sharing-members" class="sharing-list"></div></section><section class="sharing-section"><h3>Pending invitations</h3><div id="sharing-invitations" class="sharing-list"></div></section></div></dialog>
 
