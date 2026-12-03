@@ -40,13 +40,16 @@ const setupPhraseHint = setupPhraseNote.textContent;
 const detailDialog = $("#door-detail-dialog");
 const confirmDialog = $("#confirm-dialog");
 const sharingDialog = $("#sharing-dialog");
+const toastElement = $("#toast");
 
-function toast(message) {
-    const element = $("#toast");
-    element.textContent = message;
-    element.classList.add("visible");
+function toast(message, dialog = null) {
+    // Native modal dialogs sit above the page, including fixed-position elements.
+    const host = dialog?.open ? dialog : document.body;
+    if (toastElement.parentElement !== host) host.append(toastElement);
+    toastElement.textContent = message;
+    toastElement.classList.add("visible");
     clearTimeout(state.toastTimer);
-    state.toastTimer = setTimeout(() => element.classList.remove("visible"), 2800);
+    state.toastTimer = setTimeout(() => toastElement.classList.remove("visible"), 2800);
 }
 
 function openDialog(dialog) {
@@ -487,11 +490,12 @@ async function requestFirmwareUpdate() {
         if (index >= 0) state.doors[index] = { ...state.doors[index], ...payload.door };
         renderDoors();
         renderDetailStatus(state.activeDoor);
-        toast(payload.firmware_update.status === "queued"
+        const message = payload.firmware_update.status === "queued"
             ? `Version ${payload.firmware_update.target_version} queued for the next heartbeat.`
-            : `Firmware ${payload.firmware_update.target_version} is already installed.`);
+            : `Firmware ${payload.firmware_update.target_version} is already installed.`;
+        toast(message, detailDialog);
     } catch (error) {
-        toast(errorMessage(error));
+        toast(errorMessage(error), detailDialog);
     } finally {
         button.disabled = false;
         label.textContent = previousLabel;
@@ -735,6 +739,11 @@ function bindEvents() {
     $("#confirm-delete-button").addEventListener("click", runConfirmAction);
     $("#regenerate-token").addEventListener("click", confirmRegenerateToken);
     $("#firmware-update-button").addEventListener("click", requestFirmwareUpdate);
+    detailDialog.addEventListener("close", () => {
+        if (!detailDialog.open && toastElement.parentElement === detailDialog) {
+            toastElement.classList.remove("visible");
+        }
+    });
     $("#detail-share").addEventListener("click", () => openSharing(state.activeDoor));
     $("#detail-leave").addEventListener("click", leaveSharedDoor);
     $("#detail-pin").addEventListener("change", event => updateDoorPreference("is_pinned", event.target.checked));
