@@ -1,8 +1,9 @@
 {
   "model": "esp32-c3",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "filename": "tzufguard-esp32-c3.bin",
-  "md5": "8028d4bf302955f84e29ebdb7d991842",
-  "sha256": "228233476a808d78c8561d9702350aa1d98316cad56869f6d6e019f0e597285b",
-  "size": 1170848
+  "md5": "3716129b1b6841b7a6d47705a923003d",
+  "sha256": "4a7f101873ffdf99779007056d0b0de3e5dbf7933f4ec3a4a1ff6dcddef66949",
+  "size": 1169216,
+  "manual_only": true
 }

@@ -54,6 +54,7 @@ def load_release(model):
     expected_md5 = manifest.get("md5")
     expected_sha256 = manifest.get("sha256")
     expected_size = manifest.get("size")
+    manual_only = manifest.get("manual_only", False)
     if (
         manifest.get("model") != model
         or version_key(version) is None
@@ -63,6 +64,7 @@ def load_release(model):
         or SHA256_PATTERN.fullmatch(expected_sha256 or "") is None
         or not isinstance(expected_size, int)
         or expected_size <= 0
+        or not isinstance(manual_only, bool)
     ):
         raise ApiError(
             "Firmware service is temporarily unavailable.",
@@ -98,4 +100,5 @@ def load_release(model):
         "sha256": expected_sha256,
         "size": expected_size,
         "binary_path": binary_path,
+        "manual_only": manual_only,
     }

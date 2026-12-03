@@ -21,7 +21,7 @@ def authenticated_door():
 def get_firmware(model):
     if model not in current_app.config["FIRMWARE_MODELS"]:
         raise ApiError("Firmware model was not found.", 404, "firmware_not_found")
-    authenticated_door()
+    door = authenticated_door()
 
     release = load_release(model)
     if release is None:
@@ -34,7 +34,12 @@ def get_firmware(model):
     binary_path = release["binary_path"]
     current_version = request.headers.get("X-ESP32-Version", "").strip()
     current_key = version_key(current_version)
-    if current_key is not None and current_key >= version_key(version):
+    up_to_date = current_key is not None and current_key >= version_key(version)
+    requested = (
+        door.firmware_update_requested_at is not None
+        and door.firmware_update_target_version == version
+    )
+    if up_to_date or (release["manual_only"] and not requested):
         response = make_response("", 304)
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Firmware-Version"] = version

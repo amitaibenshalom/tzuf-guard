@@ -641,7 +641,7 @@ async function copyToken() {
     try {
         await navigator.clipboard.writeText(token);
         if (tokenDialog.open && setupPhrase.textContent === token) {
-            setupPhraseNote.textContent = "Copied. Paste it into Door token in step 4.";
+            setupPhraseNote.textContent = "Copied. Paste it into Door token on the sensor’s setup page.";
         }
     } catch {
         if (!tokenDialog.open || setupPhrase.textContent !== token) return;

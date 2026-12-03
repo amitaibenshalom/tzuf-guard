@@ -591,41 +591,41 @@ def test_esp32_status_update_success(client, auth):
     assert "battery_mv" not in body["event"]
 
 
+@pytest.mark.parametrize("manual_only", [False, True])
 def test_firmware_download_is_authenticated_versioned_and_checksummed(
-    client, auth, app, tmp_path
+    client, auth, app, tmp_path, manual_only
 ):
     token = "firmware-device-token"
-    client.post(
+    door_id = client.post(
         "/api/doors",
         headers=auth,
         json={"name": "OTA Door", "token": token},
-    )
+    ).get_json()["door"]["id"]
     binary = b"\xe9test-firmware-image"
     checksum = hashlib.md5(binary, usedforsecurity=False).hexdigest()
     sha256 = hashlib.sha256(binary).hexdigest()
     (tmp_path / "tzufguard-esp32-c3.bin").write_bytes(binary)
-    (tmp_path / "esp32-c3.json").write_text(
-        json.dumps(
-            {
-                "model": "esp32-c3",
-                "version": "1.2.0",
-                "filename": "tzufguard-esp32-c3.bin",
-                "md5": checksum,
-                "sha256": sha256,
-                "size": len(binary),
-            }
-        ),
-        encoding="utf-8",
-    )
+    manifest = {
+        "model": "esp32-c3",
+        "version": "1.2.0",
+        "filename": "tzufguard-esp32-c3.bin",
+        "md5": checksum,
+        "sha256": sha256,
+        "size": len(binary),
+    }
+    if manual_only:
+        manifest["manual_only"] = True
+    (tmp_path / "esp32-c3.json").write_text(json.dumps(manifest), encoding="utf-8")
     app.config["FIRMWARE_DIRECTORY"] = str(tmp_path)
 
-    response = client.get(
-        "/api/firmware/esp32-c3",
-        headers={
-            "X-TzufGuard-Token": token,
-            "X-ESP32-Version": "1.1.0",
-        },
-    )
+    download_url = "/api/firmware/esp32-c3"
+    device_headers = {"X-TzufGuard-Token": token, "X-ESP32-Version": "1.1.0"}
+    if manual_only:
+        assert client.get(download_url, headers=device_headers).status_code == 304
+        queued = client.post(f"/api/doors/{door_id}/firmware-update", headers=auth)
+        assert queued.status_code == 202
+
+    response = client.get(download_url, headers=device_headers)
 
     assert response.status_code == 200
     assert response.data == binary
