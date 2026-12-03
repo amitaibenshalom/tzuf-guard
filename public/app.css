@@ -236,7 +236,8 @@ input::placeholder { color: var(--ink-muted); }
 .account-menu__item svg { width: 16px; height: 16px; }
 .account-menu__divider { height: 1px; margin: 5px 3px; background: var(--frame-line-soft); }
 @keyframes menu-in { from { opacity: 0; transform: translateY(-3px); } }
-.dashboard-main { padding-block: 62px 96px; }
+.app-page { display: flex; flex-direction: column; min-height: 100dvh; }
+.dashboard-main { flex: 1 0 auto; padding-block: 62px 96px; }
 .dashboard-heading { display: flex; align-items: end; justify-content: space-between; gap: 24px; }
 .dashboard-heading h1 { margin: 0; font-size: clamp(2.8rem, 5vw, 4.7rem); line-height: .96; letter-spacing: -.065em; }
 .dashboard-heading > div > p:last-child { margin: 14px 0 0; color: var(--ink-secondary); font-size: .98rem; }
