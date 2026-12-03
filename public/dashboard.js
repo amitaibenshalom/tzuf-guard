@@ -33,6 +33,9 @@ const doorError = $("#door-error");
 const doorFormDialog = $("#door-form-dialog");
 const doorForm = $("#door-form");
 const tokenDialog = $("#token-dialog");
+const setupPhrase = $("#provisioning-token");
+const setupPhraseNote = $("#setup-phrase-note");
+const setupPhraseHint = setupPhraseNote.textContent;
 const detailDialog = $("#door-detail-dialog");
 const confirmDialog = $("#confirm-dialog");
 const sharingDialog = $("#sharing-dialog");
@@ -184,6 +187,13 @@ function openDoorForm(door = null) {
     setTimeout(() => doorForm.elements.name.focus(), 50);
 }
 
+function showSensorSetup(phrase) {
+    setupPhrase.textContent = phrase;
+    setupPhraseNote.textContent = setupPhraseHint;
+    openDialog(tokenDialog);
+    $(".sensor-setup", tokenDialog).scrollTop = 0;
+}
+
 async function saveDoor(event) {
     event.preventDefault();
     const id = doorForm.elements.door_id.value;
@@ -197,13 +207,9 @@ async function saveDoor(event) {
             body: JSON.stringify(payload),
         });
         closeDialog(doorFormDialog);
+        if (!id) showSensorSetup(result.provisioning_token);
         await loadDoors(true);
-        if (!id) {
-            $("#provisioning-token").textContent = result.provisioning_token;
-            openDialog(tokenDialog);
-        } else {
-            toast("Door updated.");
-        }
+        if (id) toast("Door updated.");
     } catch (error) {
         errorNode.textContent = errorMessage(error);
     } finally {
@@ -609,8 +615,7 @@ function confirmRegenerateToken() {
         async () => {
             const payload = await api(`/doors/${state.activeDoor.id}/setup-token`, { method: "POST" });
             closeDialog(detailDialog);
-            $("#provisioning-token").textContent = payload.provisioning_token;
-            openDialog(tokenDialog);
+            showSensorSetup(payload.provisioning_token);
         },
     );
 }
@@ -632,17 +637,20 @@ async function runConfirmAction() {
 }
 
 async function copyToken() {
-    const token = $("#provisioning-token").textContent;
+    const token = setupPhrase.textContent;
     try {
         await navigator.clipboard.writeText(token);
-        toast("Setup phrase copied.");
+        if (tokenDialog.open && setupPhrase.textContent === token) {
+            setupPhraseNote.textContent = "Copied. Paste it into Door token in step 4.";
+        }
     } catch {
+        if (!tokenDialog.open || setupPhrase.textContent !== token) return;
         const range = document.createRange();
-        range.selectNodeContents($("#provisioning-token"));
+        range.selectNodeContents(setupPhrase);
         const selection = window.getSelection();
         selection.removeAllRanges();
         selection.addRange(range);
-        toast("Setup phrase selected. Copy it now.");
+        setupPhraseNote.textContent = "Phrase selected. Copy it before switching Wi-Fi.";
     }
 }
 
@@ -687,6 +695,9 @@ function bindEvents() {
     doorForm.addEventListener("submit", saveDoor);
     $("#copy-token-button").addEventListener("click", copyToken);
     $("#token-done-button").addEventListener("click", () => closeDialog(tokenDialog));
+    tokenDialog.addEventListener("close", () => {
+        if (!tokenDialog.open) setupPhrase.textContent = "";
+    });
     $("#load-more-events").addEventListener("click", loadMoreEvents);
     $("#history-preset").addEventListener("change", () => {
         const custom = $("#history-preset").value === "custom";

@@ -59,7 +59,42 @@
 
     <dialog id="door-form-dialog" class="modal"><form id="door-form" class="modal-card"><div class="modal-head"><div><p class="eyebrow" id="door-form-eyebrow">New monitor</p><h2 id="door-form-title">Add a door</h2></div><button class="icon-button" data-close type="button" aria-label="Close"><svg><use href="#icon-close"/></svg></button></div><input name="door_id" type="hidden"><label>Door name<input name="name" maxlength="120" required placeholder="Front door"></label><label>Location <span class="optional">Optional</span><input name="location" maxlength="120" placeholder="Ground floor"></label><p class="form-error" data-form-error></p><button class="button button--forest button--full" type="submit">Save door</button></form></dialog>
 
-    <dialog id="token-dialog" class="modal modal--narrow"><div class="modal-card"><div class="success-mark"><svg><use href="#icon-key"/></svg></div><p class="eyebrow">Door created</p><h2>Save this setup phrase</h2><p>Enter it on the sensor's local setup page. For security, it will not appear again after you close this window.</p><div class="token-box"><code id="provisioning-token"></code><button id="copy-token-button" class="icon-button" type="button" aria-label="Copy setup phrase"><svg><use href="#icon-copy"/></svg></button></div><div class="warning-note"><strong>Copy it now.</strong> If it is lost, you will need to generate a new phrase.</div><button id="token-done-button" class="button button--forest button--full" type="button">I saved it</button></div></dialog>
+    <dialog id="token-dialog" class="modal sensor-setup-dialog" aria-labelledby="token-dialog-title">
+        <div class="modal-card sensor-setup">
+            <h2 id="token-dialog-title">Set up your sensor</h2>
+            <div class="token-box">
+                <span class="token-box__label">Setup phrase</span>
+                <code id="provisioning-token"></code>
+                <button id="copy-token-button" class="button button--quiet" type="button" aria-label="Copy setup phrase" autofocus>
+                    <svg aria-hidden="true"><use href="#icon-copy"/></svg> Copy
+                </button>
+            </div>
+            <p id="setup-phrase-note" class="setup-phrase-note" role="status">Copy this before you switch Wi-Fi. It’s shown only once.</p>
+            <ol class="setup-steps" role="list">
+                <li>
+                    <span class="setup-steps__number" aria-hidden="true">1</span>
+                    <div><h3>Power the sensor</h3><p>Plug your TzufGuard sensor into USB power.</p></div>
+                </li>
+                <li>
+                    <span class="setup-steps__number" aria-hidden="true">2</span>
+                    <div><h3>Join the sensor’s Wi-Fi</h3><p>In your phone or computer’s Wi-Fi settings, join the network starting with <strong>TzufGuard-Setup-</strong>. Stay connected if you see “No internet.”</p></div>
+                </li>
+                <li>
+                    <span class="setup-steps__number" aria-hidden="true">3</span>
+                    <div><h3>Open the setup page</h3><p>In Chrome, Safari, or another browser, enter <a class="setup-steps__address" href="http://192.168.4.1" target="_blank" rel="noopener noreferrer">http://192.168.4.1</a> in the address bar.</p></div>
+                </li>
+                <li>
+                    <span class="setup-steps__number" aria-hidden="true">4</span>
+                    <div><h3>Connect to your home Wi-Fi</h3><p>Choose your 2.4 GHz home Wi-Fi and enter its password. Paste your setup phrase into <strong>Door token</strong>, then select <strong>Test and save configuration</strong>.</p></div>
+                </li>
+                <li>
+                    <span class="setup-steps__number" aria-hidden="true">5</span>
+                    <div><h3>Mount and test</h3><p>Attach the wired sensor to the frame and the magnet to the door. Line them up close together when the door is shut. Switch back to your usual Wi-Fi and check <strong>Your doors</strong> as you open and close it.</p></div>
+                </li>
+            </ol>
+            <button id="token-done-button" class="button button--forest button--full" type="button">Back to doors</button>
+        </div>
+    </dialog>
 
     <dialog id="door-detail-dialog" class="modal modal--wide"><div class="modal-card"><div class="modal-head"><div><p class="eyebrow">Door details</p><h2 id="detail-name"></h2><p id="detail-location" class="detail-location"></p></div><div class="modal-actions"><button id="detail-share" class="icon-button" type="button" aria-label="Manage sharing" title="Share door"><svg><use href="#icon-users"/></svg></button><button id="detail-leave" class="icon-button icon-button--danger hidden" type="button" aria-label="Leave shared door" title="Leave shared door"><svg><use href="#icon-logout"/></svg></button><button id="detail-edit" class="icon-button" type="button" aria-label="Edit door" title="Edit"><svg><use href="#icon-edit"/></svg></button><button id="detail-delete" class="icon-button icon-button--danger" type="button" aria-label="Delete door" title="Delete"><svg><use href="#icon-trash"/></svg></button><button class="icon-button" data-close type="button" aria-label="Close"><svg><use href="#icon-close"/></svg></button></div></div><div id="detail-status" class="detail-status"></div><div id="detail-offline-alert" class="sensor-offline-alert hidden"></div><section class="your-preferences"><div><h3>Your preferences</h3><p>These settings affect only your account.</p></div><label class="web-preference"><span><strong>Pin to top</strong><small>Keep this door at the top of your list</small></span><input id="detail-pin" type="checkbox" aria-label="Pin this door to the top"></label></section><section id="detail-firmware-panel" class="firmware-panel"><div class="firmware-panel__identity"><span class="firmware-panel__icon"><svg><use href="#icon-chip"/></svg></span><div><strong>Sensor firmware</strong><p id="detail-firmware-version"></p><span id="detail-firmware-queue" class="firmware-queue hidden"></span></div></div><button id="firmware-update-button" class="button button--quiet button--small" type="button"><svg><use href="#icon-download"/></svg><span>Check for update</span></button></section><div class="history-head"><div><h3>Activity history</h3><p>Recorded door state changes, newest first.</p></div><button id="regenerate-token" class="icon-button" type="button" aria-label="Generate a new setup phrase" title="New setup phrase"><svg><use href="#icon-key"/></svg></button></div><div class="history-filters"><label>Show<select id="history-preset"><option value="all">All activity</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="week">Last 7 days</option><option value="month">Last 30 days</option><option value="custom">Custom range</option></select></label><div id="history-custom-range" class="history-custom-range hidden"><label>From<input id="history-from" type="date"></label><label>Through<input id="history-through" type="date"></label><button id="history-apply" type="button" class="button button--quiet button--small">Apply</button></div></div><div id="history-list" class="history-list"></div><button id="load-more-events" class="button button--quiet hidden" type="button">Load more</button></div></dialog>
 
